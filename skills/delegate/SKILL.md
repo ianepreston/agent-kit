@@ -32,8 +32,9 @@ review same-vendor.
 **Escalation** (implementation only). Start on `builder`. Move to
 `builder-strong`, in a new session, on the first of: the packet's checks
 still fail after builder's own fix attempt; the critic returns a blocking
-finding; a second correction cycle is needed; or the user marked the task
-`hard`. Record each escalation and its trigger in the run record.
+finding; a second fix cycle on the worker's own output is needed; or the
+user marked the task `hard`. Record each escalation and its trigger in the
+run record.
 
 ## 2. Resolve the repo procedure
 
@@ -55,16 +56,32 @@ Record the procedure path and the repo commit it was read at.
 
 Always give the worker an absolute directory; it confirms it before working.
 
-- **Review**: a throwaway detached worktree at the head under review, from
-  freshly fetched refs:
-  `git -C <repo> fetch origin` then
-  `git -C <repo> worktree add --detach <dir> <head>`. For a PR take
+Resolve base and head from freshly fetched refs. Check the fetch's exit
+status every time: a non-zero exit is a failed refresh, not an empty
+answer. Record the result in `refs`
+([run record](references/report.md#run-record)), including a base branch
+tip that could not be refreshed.
+
+- **Fetch succeeded**: resolve from `origin/...`. For a PR take
   `baseRefName`, `headRefOid`, `body` and `url` from
   `gh pr view <N> --json …`; base is
-  `git merge-base origin/<baseRefName> <head>`. For uncommitted edits use
-  the repo procedure's snapshot recipe and review the snapshot SHA.
+  `git merge-base origin/<baseRefName> <head>`.
+- **Fetch failed** (for example ssh needs a key PIN, or git config rewrites
+  an https URL to ssh): do not continue on local refs as if they were
+  fresh. Fall back to `gh`, which uses the gh token rather than ssh: take
+  `headRefOid` and `baseRefName` from
+  `gh pr view <N> --json headRefOid,baseRefName`, and confirm the head
+  commit exists with `gh api repos/<o>/<r>/commits/<sha>` or
+  `gh pr checkout` in the worktree. If the head SHA `gh` reports is not
+  present locally, stop and report it as a blocker; do not review a
+  different commit. Resolve base from the local `origin/<baseRefName>` and
+  record that its tip could not be refreshed.
+- **Review**: a throwaway detached worktree at the head under review:
+  `git -C <repo> worktree add --detach <dir> <head>`. For uncommitted
+  edits use the repo procedure's snapshot recipe and review the snapshot
+  SHA.
 - **Implement**: an existing worktree and branch the user named, or a new
-  one from freshly fetched `origin/<default>` per the repo's `AGENTS.md`.
+  one from the fetched `origin/<default>` per the repo's `AGENTS.md`.
   Never the user's own checkout. It stays after the turn: the edits are in
   it.
 - **Explore**: the repo checkout as it is, or a detached worktree when the
@@ -120,13 +137,38 @@ may still exist: `sys_session_list(created_by_this_session=true)` and look
 for the title before trying again. Found: use it. Not found: retry under a
 new title. A message that was `queued` was accepted: never resend it.
 
-**Wait for the turn.** A host session's replies are not forwarded to you
-and there is no wake notice. `sys_timer_set(seconds=60, repeat=true,
-note=<conversation_id>)`, and end your own turn saying what is running. On
-each firing, `sys_session_get_info(session_id=…)`: still `running`, keep
-waiting; `idle` (or failed), `sys_timer_cancel` and go to step 6. Answer
-any `pending_elicitations` only if the packet already covers them;
-otherwise ask the user.
+**Wait for the turn.** A sub-agent completion notice and `sys_read_inbox`
+are the primary signal: when a worker you dispatched finishes, the runtime
+posts a notice and its result waits in the inbox. Use `sys_timer_set` only
+as a fallback for a notice that does not arrive. A host session's replies
+are not forwarded to you.
+
+1. After sending the packet, set a fallback timer for the first check at
+   2-3 minutes: `sys_timer_set(seconds=150, note=<conversation_id>)`.
+   Timers of 2 minutes or more in a top-level session are saved on the
+   server when it supports that; shorter timers, and timers in sub-agents
+   or side chats, live only in runner memory. Check `durable` in the
+   result. When it is `false`, the timer is lost on a runner restart:
+   treat the completion notice and `sys_read_inbox` as the only reliable
+   signal, and on the user's next turn or any later wake-up, check the
+   worker's status before assuming it is still running. Do not use a
+   repeating timer.
+2. When a completion notice arrives, call `sys_read_inbox`, then
+   `sys_timer_cancel` and go to step 6. When the timer fires, drain
+   `sys_read_inbox` first, then `sys_session_get_info(session_id=…)`:
+   - `idle` or failed: `sys_timer_cancel` and go to step 6.
+   - `running` with pending requests (`pending_elicitations`): tell the
+     user what it is waiting for. Answer them only if the packet already
+     covers them; otherwise ask the user.
+   - `running`, no pending request, and recent last activity: say nothing
+     to the user, or at most one short line, and never repeat the same
+     status. Reschedule with twice the interval, capped at about 10
+     minutes (2-3, 5, 10, 10, … minutes).
+   - `running` but quiet past the stall threshold, 10 minutes since its
+     last activity: tell the user it has gone quiet and what it was last
+     doing.
+3. Tell the user when the worker finishes, blocks, waits on an approval, or
+   has gone quiet past the threshold.
 
 ## 6. Collect the report
 
@@ -136,6 +178,16 @@ with `sys_session_get_history(conversation_id=…)`, raising `tail_items` and
 `content_max_chars` until the last assistant message is whole.
 
 - **Block present and complete**: that is the outcome.
+- **`verdict: BLOCKED` from a mistake in the packet** (the body's reason
+  names a wrong path, missing input, wrong base or wrong procedure): the
+  worker did its job. Fix the packet and send the correction to the
+  **same** session (`sys_session_message`) so it keeps its context; do not
+  start a new session. The correction must say that the new
+  FACTORY-REPORT replaces the earlier one. Wait as in step 5.
+  Record each correction in `corrections` ([run record
+  format](references/report.md#run-record)). Send at most two corrections
+  per worker session; if a second correction still leaves a packet error,
+  stop and report to the user.
 - **Missing or incomplete**: continue the **same** session once
   (`sys_session_message`, then wait as in step 5), asking it to end its
   turn with its FACTORY-REPORT. On opencode-native a policy denial ends the

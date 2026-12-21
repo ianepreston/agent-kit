@@ -11,9 +11,8 @@ role: implement|review|validate|explore
 head: <sha or none>
 pr: <url or none>
 checks: <command> => exit <n>
-verdict: APPROVE|REQUEST_CHANGES|n/a
+verdict: APPROVE|REQUEST_CHANGES|DONE|BLOCKED
 still-running: none | <what, where its result appears>
-blockers: none | <text>
 END-FACTORY-REPORT
 ```
 
@@ -26,7 +25,10 @@ END-FACTORY-REPORT
   `none`. An implementer handing off uncommitted edits, or a scout, gives
   `none`.
 - `pr`: `none` until a PR exists.
-- `verdict`: `APPROVE` or `REQUEST_CHANGES` for `review`; `n/a` otherwise.
+- `verdict`: for `review`, `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`; for
+  `implement`, `validate` or `explore`, `DONE` or `BLOCKED`. Use `BLOCKED`
+  when the task did not run or did not finish; put the reason in the report
+  body above the block. A blocker is not a finding about the change.
 - `still-running`: anything the worker started that has not exited, and
   where its result appears; `none` normally.
 - A block without its `END-FACTORY-REPORT` line, or with a missing field,
@@ -50,10 +52,26 @@ agent: <name> id <agent_id> v<version>
 agent-kit: <commit> dirty=<true|false>        (from the agent description)
 intended: <tier> = <harness> <model> effort <effort> vendor <vendor>   (roster row)
 resolved: <harness> <model> effort <reasoning_effort>   (session info)
-usage: <model>=<cost or tokens>; ...          (per-model usage)
+usage: <model>=<$cost | unpriced (tokens)>; ...   (per-model usage)
 mismatch: none | <field: intended vs resolved>
 procedure: <path> at <repo commit> | none (scout) | <path> (no manifest)
 repo: <repo path> base <sha> head <sha>
+refs: fetched | not-refreshed (<reason>) | none; head verified via <method>
+corrections: none | <n>: <one-line cause>; ...
 escalations: none | <from> -> <to>: <trigger>; ...
 END-AGENT-KIT-RUN
 ```
+
+- `usage`: one entry per model, separated by `; `. Write a dollar figure
+  only when the session reports a nonzero cost: `<model>=$<cost>`. If the
+  cost is 0 or missing and the model has tokens above 0, write
+  `<model>=unpriced (<total> tokens: <in> in, <out> out, <cache> cache read)`.
+  Omit a model with no tokens and no cost.
+- `refs`: `fetched` when the fetch succeeded, `not-refreshed (<reason>)`
+  when it failed, or `none` when no fetch was needed. Follow it with
+  `; head verified via <method>` whenever the worker ran at a resolved head
+  (the local ref after fetch, `gh api`, `gh pr checkout`, and so on). When
+  the base branch tip could not be refreshed, say so in the reason.
+- `corrections`: `none` when no correction was sent; otherwise one
+  `<n>: <one-line cause>` entry per correction, numbered from 1 and
+  separated by `; `.

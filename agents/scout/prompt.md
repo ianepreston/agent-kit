@@ -37,10 +37,11 @@ role: explore
 head: none
 pr: none
 checks: <command> => exit <n>   (a `checks:` line per command you rely on, or one `checks: none`)
-verdict: n/a
+verdict: DONE|BLOCKED
 still-running: none
-blockers: none | <text>
 END-FACTORY-REPORT
 ```
 
-A progress note is not a report.
+`verdict` is `DONE` when the task is finished, or `BLOCKED` if it did not
+run or did not finish; put the reason in the report body above the block,
+not in the block. A progress note is not a report.

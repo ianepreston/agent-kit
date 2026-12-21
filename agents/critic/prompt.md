@@ -46,10 +46,12 @@ role: review
 head: <the head SHA from the packet>
 pr: <PR url from the packet, or none>
 checks: <command> => exit <n>   (a `checks:` line per command run, or one `checks: none`)
-verdict: APPROVE|REQUEST_CHANGES
+verdict: APPROVE|REQUEST_CHANGES|BLOCKED
 still-running: none
-blockers: none | <text>
 END-FACTORY-REPORT
 ```
 
-`verdict` is the procedure's verdict. A progress note is not a report.
+`verdict` is `APPROVE` or `REQUEST_CHANGES` from the procedure, or
+`BLOCKED` if you stop at a blocker in Before reviewing or the review did
+not run or finish; put the reason in the report body above the block, not
+in the block. A progress note is not a report.

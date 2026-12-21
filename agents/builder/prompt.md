@@ -53,10 +53,11 @@ role: implement
 head: <commit SHA you end on, or exactly `none` for uncommitted edits>
 pr: none
 checks: <command> => exit <n>   (a `checks:` line per command run, or one `checks: none`)
-verdict: n/a
+verdict: DONE|BLOCKED
 still-running: none | <what, where its result appears>
-blockers: none | <text>
 END-FACTORY-REPORT
 ```
 
-A progress note is not a report.
+`verdict` is `DONE` when the task is finished, or `BLOCKED` if it did not
+run or did not finish; put the reason in the report body above the block,
+not in the block. A progress note is not a report.
