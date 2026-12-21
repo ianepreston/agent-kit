@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Install agent-kit role agents on the configured Omnigent server.
+#
+#   ./install [--suffix NAME] [--tier ROLE=TIER]... [--tiers FILE] [--dry-run] [ROLE...]
+#
+# With no ROLE, installs every directory under agents/. For each role it
+# resolves the tier (ROLE_<role> in tiers.env, or --tier), preflights every
+# tier used, and only if all pass runs `omnigent agent add` per role. A
+# failed preflight exits non-zero before any agent is touched.
+#
+# --suffix NAME installs `<role>-NAME` beside the live `<role>`, for
+#   side-by-side candidates (e.g. --suffix cand-$(git rev-parse --short HEAD)).
+# --tier ROLE=TIER overrides one role's tier for this run.
+# --dry-run runs the preflight and prints what it would install.
+#
+# Each install is recorded in the agent's description on the server and
+# appended to state/installs.jsonl.
+
+set -euo pipefail
+
+kit=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tiers_file="$kit/tiers.env"
+suffix=""
+dry_run=0
+declare -A tier_override=()
+roles=()
+
+die() { echo "install: $*" >&2; exit 1; }
+
+while (($#)); do
+  case "$1" in
+    --suffix) suffix=${2:?--suffix needs a value}; shift 2 ;;
+    --tier)
+      [[ ${2:-} == *=* ]] || die "--tier needs ROLE=TIER"
+      tier_override[${2%%=*}]=${2#*=}; shift 2 ;;
+    --tiers) tiers_file=${2:?--tiers needs a file}; shift 2 ;;
+    --dry-run) dry_run=1; shift ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unknown option $1" ;;
+    *) roles+=("$1"); shift ;;
+  esac
+done
+
+[[ -z $suffix || $suffix =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad --suffix '$suffix'"
+[[ -f $tiers_file ]] || die "no tiers file $tiers_file"
+
+if ((${#roles[@]} == 0)); then
+  for d in "$kit"/agents/*/; do roles+=("$(basename "$d")"); done
+fi
+
+# Read the tier file in a clean subshell so it can't clobber our variables.
+declare -A tiers=()
+while IFS='=' read -r key value; do
+  tiers[$key]=$value
+done < <(env -i PATH="$PATH" bash -c 'set -a; . "$1"; set +a; env' _ "$tiers_file" \
+          | grep -E '^(ROLE_[A-Za-z0-9_-]+|[A-Z0-9_]+_(HARNESS|MODEL|EFFORT))=')
+
+tier_var() { local t=${1^^}; echo "${t//-/_}"; }
+
+declare -A role_tier=()
+declare -A used_tiers=()
+for role in "${roles[@]}"; do
+  [[ -f $kit/agents/$role/config.yaml ]] || die "no agent '$role' (agents/$role/config.yaml)"
+  tier=${tier_override[$role]:-${tiers[ROLE_$role]:-}}
+  [[ -n $tier ]] || die "role '$role' has no tier (set ROLE_$role in $tiers_file or pass --tier)"
+  v=$(tier_var "$tier")
+  for f in HARNESS MODEL EFFORT; do
+    [[ -n ${tiers[${v}_$f]:-} ]] || die "tier '$tier' has no ${v}_$f in $tiers_file"
+  done
+  role_tier[$role]=$tier
+  used_tiers[$tier]=1
+done
+
+# ── Preflight ────────────────────────────────────────────────────────────────
+
+omnigent_python() {
+  local bin
+  bin=$(readlink -f "$(command -v omnigent)") || return 1
+  head -1 "$bin" | sed -n 's/^#!//p'
+}
+
+py=$(omnigent_python) || die "cannot find the omnigent CLI's python"
+[[ -x $py ]] || die "omnigent CLI's python '$py' is not executable"
+readiness=$("$py" -I "$kit/scripts/harness_ready.py") \
+  || die "preflight: cannot read harness readiness from the Omnigent server"
+
+valid_efforts=" none minimal low medium high xhigh max ultra "
+failed=0
+fail() { echo "preflight: FAIL $*" >&2; failed=1; }
+
+check_model() {
+  local harness=$1 model=$2
+  case "$harness" in
+    opencode-native|opencode)
+      opencode models 2>/dev/null | grep -qxF -- "$model" \
+        || { echo "'$model' is not in \`opencode models\`"; return 1; } ;;
+    claude-native|claude-sdk|claude)
+      local out
+      out=$(cd "$(mktemp -d)" && timeout 180 claude -p --model "$model" \
+              --max-turns 1 'Reply with exactly the word: ok' 2>&1) \
+        || { echo "smoke run with --model $model failed: ${out:0:300}"; return 1; }
+      grep -qi '\bok\b' <<<"$out" \
+        || { echo "smoke run with --model $model gave: ${out:0:300}"; return 1; } ;;
+    *)
+      echo "no model check for harness '$harness'"; return 1 ;;
+  esac
+}
+
+for tier in "${!used_tiers[@]}"; do
+  v=$(tier_var "$tier")
+  harness=${tiers[${v}_HARNESS]} model=${tiers[${v}_MODEL]} effort=${tiers[${v}_EFFORT]}
+  ready=$(jq -r --arg h "$harness" '.[$h] | tostring' <<<"$readiness")
+  [[ $ready == true ]] || { fail "tier $tier: harness $harness is '$ready', not true"; continue; }
+  [[ $valid_efforts == *" $effort "* ]] || { fail "tier $tier: effort '$effort' is not one of$valid_efforts"; continue; }
+  if why=$(check_model "$harness" "$model"); then
+    echo "preflight: ok   tier $tier: $harness $model effort $effort"
+  else
+    fail "tier $tier: model $model on $harness: $why"
+  fi
+done
+((failed == 0)) || die "preflight failed; nothing installed"
+
+# ── Install ──────────────────────────────────────────────────────────────────
+
+commit=$(git -C "$kit" rev-parse --verify -q HEAD || echo none)
+dirty=false
+[[ -z $(git -C "$kit" status --porcelain) ]] || dirty=true
+mkdir -p "$kit/state"
+
+for role in "${roles[@]}"; do
+  tier=${role_tier[$role]}
+  v=$(tier_var "$tier")
+  name=$role${suffix:+-$suffix}
+  record="agent-kit $commit dirty=$dirty; tier $tier = ${tiers[${v}_HARNESS]} ${tiers[${v}_MODEL]} effort ${tiers[${v}_EFFORT]}"
+  if ((dry_run)); then
+    echo "dry-run: would install $name ($record)"
+    continue
+  fi
+  # `omnigent agent add DIR` expands ${VAR} only in secret-bearing fields
+  # (connections, auth, MCP env), not in name/description/executor.config,
+  # so render the config into a staged copy of the agent directory.
+  stage=$(mktemp -d)
+  trap 'rm -rf "$stage"' EXIT
+  cp -r "$kit/agents/$role/." "$stage/"
+  AK_SUFFIX=${suffix:+-$suffix} \
+  AK_HARNESS=${tiers[${v}_HARNESS]} \
+  AK_MODEL=${tiers[${v}_MODEL]} \
+  AK_EFFORT=${tiers[${v}_EFFORT]} \
+  AK_RECORD=$record \
+    "$py" -I -c '
+import os, re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+def sub(m):
+    key = m.group(1)
+    if key not in os.environ:
+        sys.exit(f"install: {path}: ${{{key}}} has no value")
+    return os.environ[key]
+text = re.sub(r"\$\{(AK_[A-Z_]+)\}", sub, text)
+left = re.findall(r"\$\{[^}]*\}", text)
+if left:
+    sys.exit(f"install: {path}: unresolved {left}")
+open(path, "w", encoding="utf-8").write(text)
+' "$stage/config.yaml"
+  omnigent agent add "$stage"
+  rm -rf "$stage"; trap - EXIT
+  jq -cn --arg name "$name" --arg role "$role" --arg tier "$tier" \
+    --arg harness "${tiers[${v}_HARNESS]}" --arg model "${tiers[${v}_MODEL]}" \
+    --arg effort "${tiers[${v}_EFFORT]}" --arg commit "$commit" --argjson dirty "$dirty" \
+    --arg at "$(date -u +%FT%TZ)" \
+    '{at:$at,name:$name,role:$role,tier:$tier,harness:$harness,model:$model,effort:$effort,commit:$commit,dirty:$dirty}' \
+    >>"$kit/state/installs.jsonl"
+  echo "installed $name ($record)"
+done
