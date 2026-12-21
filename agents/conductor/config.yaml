@@ -1,0 +1,70 @@
+spec_version: 1
+name: ${AK_NAME}
+description: >-
+  agent-kit conductor: delegates one task, one issue or a batch to agent-kit
+  workers and publishes their results; writes no code. ${AK_RECORD}
+
+# Harness, model and effort come from tiers.env through `install`; nothing
+# here names a model. model and reasoning_effort sit on executor itself:
+# native harnesses ignore executor.config.model.
+executor:
+  type: omnigent
+  model: ${AK_MODEL}
+  reasoning_effort: ${AK_EFFORT}
+  config:
+    harness: ${AK_HARNESS}
+
+# prompt.md carries the worker roster `install` renders (${AK_ROSTER}).
+# skills/delegate is the kit's skill, copied in by install, so a candidate
+# conductor carries its own version of it.
+prompt: prompt.md
+
+os_env:
+  type: caller_process
+  cwd: .
+  sandbox:
+    type: none
+
+tool_groups:
+  browser: false
+  scheduled_tasks: false
+  comments: false
+  # No sys_add_policy: the conductor must not loosen its own guardrails.
+  policies: false
+  spaces: false
+  memory: false
+
+guardrails:
+  policies:
+    # The conductor edits no code. Its git and gh work (worktrees,
+    # publication) is shell, which this does not cover.
+    read_only_os:
+      type: function
+      on: [tool_call]
+      function:
+        path: omnigent.policies.builtins.orchestration.read_only_os
+    # Push, merge and deploy need the user's approval.
+    blast_radius:
+      type: function
+      on: [tool_call]
+      function:
+        path: omnigent.policies.builtins.orchestration.blast_radius
+        arguments:
+          gate_pushes: true
+          risky_action: ASK
+    # Every dispatch declares its purpose (delegate maps role -> purpose).
+    purpose_guard:
+      type: function
+      on: [tool_call]
+      function:
+        path: omnigent.policies.builtins.orchestration.headless_subagent_purpose_guard
+        arguments:
+          allowed_purposes: [implement, review, validate, explore, search]
+    # At most two workers at a time, plus one continuation, per turn.
+    spawn_bounds:
+      type: function
+      on: [tool_call]
+      function:
+        path: omnigent.policies.builtins.orchestration.spawn_bounds
+        arguments:
+          max_dispatches_per_turn: 3
