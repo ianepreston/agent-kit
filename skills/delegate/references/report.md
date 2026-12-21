@@ -17,13 +17,14 @@ blockers: none | <text>
 END-FACTORY-REPORT
 ```
 
-- Every field is required, in this order, one per line; `checks` may run to
-  several lines, one per command: `<command> => exit <n>` with the real exit
-  status, `<command> => deferred: <reason>` for a check not run, or
-  `checks: none`.
-- `head`: the commit the work ends on. A reviewer gives the head SHA its
-  packet names, never `none`. An implementer handing off uncommitted edits,
-  or a scout, gives `none`.
+- Every field is required, one `key: value` per line. `checks` repeats: one
+  `checks:` line per command, `checks: <command> => exit <n>` with the real
+  exit status or `checks: <command> => deferred: <reason>` for a check not
+  run; a single `checks: none` when none ran.
+- `head`: a bare commit SHA or exactly `none`, nothing after it. The commit
+  the work ends on; a reviewer gives the head SHA its packet names, never
+  `none`. An implementer handing off uncommitted edits, or a scout, gives
+  `none`.
 - `pr`: `none` until a PR exists.
 - `verdict`: `APPROVE` or `REQUEST_CHANGES` for `review`; `n/a` otherwise.
 - `still-running`: anything the worker started that has not exited, and
@@ -34,8 +35,12 @@ END-FACTORY-REPORT
 ## Run record
 
 The conductor appends one per worker session, after the worker's
-FACTORY-REPORT. Values come from the session (`sys_session_get_info` with
-usage, `sys_agent_get`), not from `tiers.env`.
+FACTORY-REPORT, as this exact block in a code fence: same keys, same order,
+one line each, so it can be parsed like the FACTORY-REPORT. A table or prose
+summary may come before it, never instead of it. Values come from the
+session (`sys_session_get_info` with usage, `sys_agent_get`), not from
+`tiers.env`; the parenthesized notes below say where, and are not part of
+the line.
 
 ```text
 AGENT-KIT-RUN

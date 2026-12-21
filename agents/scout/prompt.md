@@ -34,7 +34,7 @@ FACTORY-REPORT
 role: explore
 head: none
 pr: none
-checks: <command> => exit <n>   (one line per command whose result you rely on; `none` if none)
+checks: <command> => exit <n>   (a `checks:` line per command you rely on, or one `checks: none`)
 verdict: n/a
 still-running: none
 blockers: none | <text>

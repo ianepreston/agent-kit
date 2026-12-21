@@ -18,6 +18,8 @@ Design and order of work: ianepreston/nixos#1491.
     (`worktree_guard`, `blast_radius` DENY).
   - `critic`: report-only reviewer (`read_only_os`, `blast_radius` DENY).
   - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY).
+  - Only the conductor sets `spawn: true`. Without it Omnigent registers no
+    `sys_session_create`/`send`, so workers have no tool to delegate with.
 - `tiers.env`: the only place a model id appears. A tier is
   `<TIER>_HARNESS`, `<TIER>_MODEL`, `<TIER>_EFFORT`, `<TIER>_VENDOR`. An
   agent is a role on a tier: `AGENT_<name>=<role>:<tier>`. So

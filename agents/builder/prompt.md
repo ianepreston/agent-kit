@@ -48,9 +48,9 @@ any open questions. The last lines are this block, every field filled:
 ```
 FACTORY-REPORT
 role: implement
-head: <commit SHA you end on, or none for uncommitted edits>
+head: <commit SHA you end on, or exactly `none` for uncommitted edits>
 pr: none
-checks: <command> => exit <n>   (one line per command run; `none` if none)
+checks: <command> => exit <n>   (a `checks:` line per command run, or one `checks: none`)
 verdict: n/a
 still-running: none | <what, where its result appears>
 blockers: none | <text>

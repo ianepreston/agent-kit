@@ -73,15 +73,18 @@ Always give the worker an absolute directory; it confirms it before working.
 ## 4. Write the packet
 
 The packet is the worker's whole context: it has not seen this
-conversation. Give facts, not your conclusions.
+conversation. Give facts, not your conclusions. Quote frozen text (issue,
+PR body) in the packet; when it is long, write it to a file outside the repo
+and its worktree and give the absolute path and its `sha256sum`, so the run
+can be replayed from exactly what the worker saw.
 
 - **All roles**: the absolute directory; the role; the procedure path (or
   "none" for a scout); what is out of scope; "do not delegate"; the
   required report (each role's prompt holds its FACTORY-REPORT block).
 - **Review**: base SHA, head SHA, PR URL and the PR body verbatim (the
   procedure's privacy scan covers it); the acceptance criteria as frozen
-  text (the issue body and the comments that changed the design, quoted,
-  not a link to re-fetch); the acceptance bar: the criteria plus
+  text (the issue body and the comments that changed the design, not a link
+  to re-fetch); the acceptance bar: the criteria plus
   correctness, security or data-loss defects reachable in normal use.
 - **Implement**: branch, base SHA, acceptance criteria as frozen text,
   permitted files or contracts, the checks to run (exact commands, each in
@@ -146,8 +149,9 @@ journal (`sys_journal_write_note`) as well.
 
 Give the user the worker's report (its findings in full for a review, its
 answer for an exploration, its diff summary and checks for an
-implementation), then the FACTORY-REPORT block and the run record, both
-verbatim. Then:
+implementation), then the worker's FACTORY-REPORT block verbatim, then the
+`AGENT-KIT-RUN` block exactly as [the format](references/report.md#run-record)
+gives it (a summary table may come before it, never in its place). Then:
 
 - **Review**: `git -C <repo> worktree remove <dir>` once the session is no
   longer running. A refusal means something wrote to the worktree: keep it

@@ -35,8 +35,11 @@ tool_groups:
 
 guardrails:
   policies:
-    # File-writing tools may not write outside the worktree: an absolute or
-    # `..`-escaping path is denied. Shell writes are not covered.
+    # File-writing tools may not use an absolute or `..`-escaping path
+    # (claude-sdk: sys_os_write/edit, denied in-turn). On opencode-native the
+    # permission bridge passes worktree-relative paths, so this never fires
+    # there; OpenCode's own external_directory gate refuses writes outside
+    # the worktree instead (and ends the turn). Shell writes are not covered.
     worktree_guard:
       type: function
       on: [tool_call]
