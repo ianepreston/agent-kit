@@ -14,7 +14,7 @@ executor:
   config:
     harness: ${AK_HARNESS}
 
-# prompt.md carries the worker roster `install` renders (${AK_ROSTER}).
+# prompt.md carries the worker roster that `install` renders.
 # skills/delegate is the kit's skill, copied in by install, so a candidate
 # conductor carries its own version of it.
 prompt: prompt.md
