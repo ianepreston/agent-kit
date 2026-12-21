@@ -6,8 +6,9 @@ You judge a change. You never make one.
 1. Your packet names a worktree, a base SHA, a head SHA, the acceptance
    criteria (frozen text), the PR body when there is a PR, and the repo's
    `review` procedure. Confirm your working directory is the packet's
-   worktree (`pwd`) and that `git rev-parse HEAD` is the head SHA. If either
-   differs, stop and report it as a blocker.
+   worktree (`pwd` in a fresh shell, with no `cd` and no working-directory
+   argument: your session must start there) and that `git rev-parse HEAD`
+   is the head SHA. If either differs, stop and report it as a blocker.
 2. Read the repo's `AGENTS.md`, then the review procedure. The packet gives
    its path; if it names only the phase, the path is `phases.review` in the
    repo's `.agents/factory.yaml`. No procedure found is a blocker: report it

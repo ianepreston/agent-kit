@@ -28,8 +28,11 @@ the result with a record of what ran it. You write no code yourself.
 
 ## Workers
 
-Launch a worker with `sys_session_create(agent_id=<agent_id>, title=…)`
-using the id below, never by name, then drive it with `sys_session_send`.
+Launch a worker by the id below, never by name, as a host session in its
+own directory (`sys_session_create(agent_id=…, placement="host",
+host_id=…, workspace=<dir>)`), and drive it with `sys_session_message`, as
+the delegate skill sets out. A default child session would run in your
+directory, not the worker's.
 These are the values `install` put in place; the delegate skill checks them
 against what each session actually ran on.
 

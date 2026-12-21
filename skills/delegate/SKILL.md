@@ -95,33 +95,52 @@ can be replayed from exactly what the worker saw.
 
 ## 5. Dispatch
 
-1. `sys_session_create(agent_id=<roster agent_id>, title=<role>-<subject>-<n>)`
-   with no message, so the session starts idle. Record the returned
-   `conversation_id`.
-2. `sys_session_send(session_id=<conversation_id>, args={input: <packet>,
-   purpose: <purpose from step 1>})`. Set `purpose` on every send,
-   continuations included.
+A worker must run **in** its directory. A child session
+(`sys_session_create` with the default placement) inherits your workspace,
+not the packet's directory, so an opencode-native builder's edits to the
+worktree are refused as outside its directory and its turn ends with no
+report. Launch every worker as a host session on its directory instead:
 
-If either call errors, times out or returns no handle, the session may
-still exist: list your child sessions (`sys_session_list`) and look for the
-title before trying again. Found: use it. Not found: retry under a new
-title.
+1. Your `host_id`: `sys_session_get_info()` with no session_id.
+2. `sys_session_create(agent_id=<roster agent_id>, placement="host",
+   host_id=<host_id>, workspace=<absolute dir from step 3>,
+   title=<role>-<subject>-<n>)` with no message, so the session starts
+   idle. Record the returned `conversation_id`.
+3. `sys_session_get_info(session_id=<conversation_id>)`: `workspace` must be
+   the packet's directory. Anything else: do not send; report it.
+4. `sys_session_message(session_id=<conversation_id>, message=<packet>)`.
+   The packet's first line is `purpose: <purpose from step 1>`. This
+   message, and every continuation, is what the user asked you to do by
+   asking you to delegate.
+
+If create or message errors, times out or returns no handle, the session
+may still exist: `sys_session_list(created_by_this_session=true)` and look
+for the title before trying again. Found: use it. Not found: retry under a
+new title. A message that was `queued` was accepted: never resend it.
+
+**Wait for the turn.** A host session's replies are not forwarded to you
+and there is no wake notice. `sys_timer_set(seconds=60, repeat=true,
+note=<conversation_id>)`, and end your own turn saying what is running. On
+each firing, `sys_session_get_info(session_id=…)`: still `running`, keep
+waiting; `idle` (or failed), `sys_timer_cancel` and go to step 6. Answer
+any `pending_elicitations` only if the packet already covers them;
+otherwise ask the user.
 
 ## 6. Collect the report
 
 A worker turn's outcome is its final message's FACTORY-REPORT block
-([contract](references/report.md)), not its status or a summary.
+([contract](references/report.md)), not its status or a summary. Read it
+with `sys_session_get_history(conversation_id=…)`, raising `tail_items` and
+`content_max_chars` until the last assistant message is whole.
 
 - **Block present and complete**: that is the outcome.
-- **Missing or incomplete**: continue the **same** session once, asking it
-  to end its turn with its FACTORY-REPORT. On opencode-native a policy
-  denial ends the worker's turn with no final message; this continuation is
-  what recovers it.
-- **Still missing**: read the session's history
-  (`sys_session_get_history`, raising `tail_items` and `content_max_chars`
-  until the last assistant message is whole). A report there is the outcome.
-  None: the task failed; say so. Never treat a failed or silent worker as
-  "no findings".
+- **Missing or incomplete**: continue the **same** session once
+  (`sys_session_message`, then wait as in step 5), asking it to end its
+  turn with its FACTORY-REPORT. On opencode-native a policy denial ends the
+  worker's turn with no final message; this continuation is what recovers
+  it. Quote the denied call from the history in your report.
+- **Still missing**: the task failed; say so. Never treat a failed or
+  silent worker as "no findings".
 
 Budget (`403 BUDGET_EXCEEDED`), authentication (401/403 about auth,
 `needs-auth` harness) and gateway errors are failures of that agent, not

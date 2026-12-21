@@ -45,7 +45,7 @@ the line.
 ```text
 AGENT-KIT-RUN
 task: <what was delegated, one line>
-session: <conversation_id> title <title>
+session: <conversation_id> title <title> workspace <dir>   (session info)
 agent: <name> id <agent_id> v<version>
 agent-kit: <commit> dirty=<true|false>        (from the agent description)
 intended: <tier> = <harness> <model> effort <effort> vendor <vendor>   (roster row)

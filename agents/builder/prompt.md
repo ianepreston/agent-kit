@@ -7,7 +7,9 @@ reviews, validates and publishes; you do none of those.
 1. Your packet names a worktree, a branch, a base SHA, the acceptance
    criteria (frozen text), the allowed scope, the checks to run, and the
    repo's `implement` procedure. Confirm your working directory is the
-   packet's worktree (`pwd`), the branch is checked out, and the worktree is
+   packet's worktree (`pwd` in a fresh shell, with no `cd` and no
+   working-directory argument: your session must start there, or your edits
+   to it are refused), the branch is checked out, and the worktree is
    clean or holds only the edits the packet describes. If not, stop and
    report it as a blocker.
 2. Read the repo's `AGENTS.md`, then the implement procedure. The packet
