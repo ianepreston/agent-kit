@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Install agent-kit role agents on the configured Omnigent server.
+# Install agent-kit agents on the configured Omnigent server.
 #
-#   ./install [--suffix NAME] [--tier ROLE=TIER]... [--tiers FILE] [--dry-run] [ROLE...]
+#   ./install [--suffix NAME] [--tier AGENT=TIER]... [--tiers FILE] [--dry-run] [AGENT...]
 #
-# With no ROLE, installs every directory under agents/. For each role it
-# resolves the tier (ROLE_<role> in tiers.env, or --tier), preflights every
-# tier used, and only if all pass runs `omnigent agent add` per role. A
-# failed preflight exits non-zero before any agent is touched.
+# An agent is a role directory run on a tier (AGENT_<name>=<role>:<tier> in
+# tiers.env). With no AGENT, installs every agent tiers.env declares. Every
+# tier used is preflighted, and only if all pass does `omnigent agent add`
+# run for each agent. A failed preflight exits non-zero before any agent is
+# touched.
 #
-# --suffix NAME installs `<role>-NAME` beside the live `<role>`, for
+# --suffix NAME installs `<agent>-NAME` beside the live `<agent>`, for
 #   side-by-side candidates (e.g. --suffix cand-$(git rev-parse --short HEAD)).
-# --tier ROLE=TIER overrides one role's tier for this run.
+#   A conductor installed with a suffix dispatches to that suffix's workers.
+# --tier AGENT=TIER overrides one agent's tier for this run.
 # --dry-run runs the preflight and prints what it would install.
 #
 # Each install is recorded in the agent's description on the server and
@@ -23,7 +25,7 @@ tiers_file="$kit/tiers.env"
 suffix=""
 dry_run=0
 declare -A tier_override=()
-roles=()
+agents=()
 
 die() { echo "install: $*" >&2; exit 1; }
 
@@ -31,45 +33,65 @@ while (($#)); do
   case "$1" in
     --suffix) suffix=${2:?--suffix needs a value}; shift 2 ;;
     --tier)
-      [[ ${2:-} == *=* ]] || die "--tier needs ROLE=TIER"
+      [[ ${2:-} == *=* ]] || die "--tier needs AGENT=TIER"
       tier_override[${2%%=*}]=${2#*=}; shift 2 ;;
     --tiers) tiers_file=${2:?--tiers needs a file}; shift 2 ;;
     --dry-run) dry_run=1; shift ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
-    *) roles+=("$1"); shift ;;
+    *) agents+=("$1"); shift ;;
   esac
 done
 
 [[ -z $suffix || $suffix =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad --suffix '$suffix'"
 [[ -f $tiers_file ]] || die "no tiers file $tiers_file"
 
-if ((${#roles[@]} == 0)); then
-  for d in "$kit"/agents/*/; do roles+=("$(basename "$d")"); done
-fi
-
 # Read the tier file in a clean subshell so it can't clobber our variables.
 declare -A tiers=()
 while IFS='=' read -r key value; do
   tiers[$key]=$value
 done < <(env -i PATH="$PATH" bash -c 'set -a; . "$1"; set +a; env' _ "$tiers_file" \
-          | grep -E '^(ROLE_[A-Za-z0-9_-]+|[A-Z0-9_]+_(HARNESS|MODEL|EFFORT))=')
+          | grep -E '^(AGENT_[A-Za-z0-9_]+|[A-Z0-9_]+_(HARNESS|MODEL|EFFORT|VENDOR))=')
 
-tier_var() { local t=${1^^}; echo "${t//-/_}"; }
+# Agent and tier names use `-`; shell variables use `_`.
+var_name() { echo "${1//-/_}"; }
+tier_var() { local t=${1^^}; var_name "$t"; }
 
-declare -A role_tier=()
-declare -A used_tiers=()
-for role in "${roles[@]}"; do
-  [[ -f $kit/agents/$role/config.yaml ]] || die "no agent '$role' (agents/$role/config.yaml)"
-  tier=${tier_override[$role]:-${tiers[ROLE_$role]:-}}
-  [[ -n $tier ]] || die "role '$role' has no tier (set ROLE_$role in $tiers_file or pass --tier)"
+declare_order=()
+# File order, for a stable install order and roster.
+for key in $(sed -n 's/^AGENT_\([A-Za-z0-9_]*\)=.*/\1/p' "$tiers_file"); do
+  [[ -n ${tiers[AGENT_$key]:-} ]] && declare_order+=("${key//_/-}")
+done
+((${#agents[@]})) || agents=("${declare_order[@]}")
+((${#agents[@]})) || die "no AGENT_<name> entries in $tiers_file"
+
+for a in "${!tier_override[@]}"; do
+  [[ " ${agents[*]} " == *" $a "* ]] || die "--tier $a=...: '$a' is not being installed"
+done
+
+declare -A agent_role=() agent_tier=() used_tiers=()
+for agent in "${agents[@]}"; do
+  spec=${tiers[AGENT_$(var_name "$agent")]:-}
+  [[ $spec == *:* ]] || die "agent '$agent' has no AGENT_$(var_name "$agent")=<role>:<tier> in $tiers_file"
+  role=${spec%%:*}
+  tier=${tier_override[$agent]:-${spec#*:}}
+  [[ -f $kit/agents/$role/config.yaml ]] || die "agent '$agent': no role '$role' (agents/$role/config.yaml)"
   v=$(tier_var "$tier")
-  for f in HARNESS MODEL EFFORT; do
+  for f in HARNESS MODEL EFFORT VENDOR; do
     [[ -n ${tiers[${v}_$f]:-} ]] || die "tier '$tier' has no ${v}_$f in $tiers_file"
   done
-  role_tier[$role]=$tier
+  agent_role[$agent]=$role
+  agent_tier[$agent]=$tier
   used_tiers[$tier]=1
 done
+
+# A role whose prompt takes ${AK_ROSTER} dispatches to the others: install it
+# last, so its roster can name the ids of the workers installed before it.
+role_is_conductor() { grep -qF '${AK_ROSTER}' "$kit/agents/$1/prompt.md" 2>/dev/null; }
+is_conductor() { role_is_conductor "${agent_role[$1]}"; }
+ordered=()
+for agent in "${agents[@]}"; do is_conductor "$agent" || ordered+=("$agent"); done
+for agent in "${agents[@]}"; do is_conductor "$agent" && ordered+=("$agent"); done
 
 # ── Preflight ────────────────────────────────────────────────────────────────
 
@@ -106,16 +128,22 @@ check_model() {
   esac
 }
 
+declare -A model_ok=()
 for tier in "${!used_tiers[@]}"; do
   v=$(tier_var "$tier")
   harness=${tiers[${v}_HARNESS]} model=${tiers[${v}_MODEL]} effort=${tiers[${v}_EFFORT]}
   ready=$(jq -r --arg h "$harness" '.[$h] | tostring' <<<"$readiness")
   [[ $ready == true ]] || { fail "tier $tier: harness $harness is '$ready', not true"; continue; }
   [[ $valid_efforts == *" $effort "* ]] || { fail "tier $tier: effort '$effort' is not one of$valid_efforts"; continue; }
-  if why=$(check_model "$harness" "$model"); then
+  # Tiers sharing a harness and model need one model check, not one each.
+  if [[ -z ${model_ok[$harness/$model]:-} ]]; then
+    if why=$(check_model "$harness" "$model"); then model_ok[$harness/$model]=ok
+    else model_ok[$harness/$model]="FAIL: $why"; fi
+  fi
+  if [[ ${model_ok[$harness/$model]} == ok ]]; then
     echo "preflight: ok   tier $tier: $harness $model effort $effort"
   else
-    fail "tier $tier: model $model on $harness: $why"
+    fail "tier $tier: model $model on $harness: ${model_ok[$harness/$model]#FAIL: }"
   fi
 done
 ((failed == 0)) || die "preflight failed; nothing installed"
@@ -127,29 +155,46 @@ dirty=false
 [[ -z $(git -C "$kit" status --porcelain) ]] || dirty=true
 mkdir -p "$kit/state"
 
-for role in "${roles[@]}"; do
-  tier=${role_tier[$role]}
-  v=$(tier_var "$tier")
-  name=$role${suffix:+-$suffix}
-  record="agent-kit $commit dirty=$dirty; tier $tier = ${tiers[${v}_HARNESS]} ${tiers[${v}_MODEL]} effort ${tiers[${v}_EFFORT]}"
-  if ((dry_run)); then
-    echo "dry-run: would install $name ($record)"
-    continue
-  fi
-  # `omnigent agent add DIR` expands ${VAR} only in secret-bearing fields
-  # (connections, auth, MCP env), not in name/description/executor.config,
-  # so render the config into a staged copy of the agent directory.
-  stage=$(mktemp -d)
-  trap 'rm -rf "$stage"' EXIT
-  cp -r "$kit/agents/$role/." "$stage/"
-  AK_SUFFIX=${suffix:+-$suffix} \
-  AK_HARNESS=${tiers[${v}_HARNESS]} \
-  AK_MODEL=${tiers[${v}_MODEL]} \
-  AK_EFFORT=${tiers[${v}_EFFORT]} \
-  AK_RECORD=$record \
-    "$py" -I -c '
+record_for() {
+  local v; v=$(tier_var "${agent_tier[$1]}")
+  echo "agent-kit $commit dirty=$dirty; role ${agent_role[$1]}; tier ${agent_tier[$1]} = ${tiers[${v}_HARNESS]} ${tiers[${v}_MODEL]} effort ${tiers[${v}_EFFORT]} vendor ${tiers[${v}_VENDOR]}"
+}
+
+# The roster a conductor dispatches to: every other agent of this suffix that
+# is installed, with the tier values it was installed with. Ids come from the
+# server; tier values from this run when the agent was just installed, else
+# from tiers.env (an agent not installed in this run is marked so).
+roster_for() {
+  local self=$1 ids name role tier v line out="" found=0
+  ids=$("$py" -I "$kit/scripts/agent_ids.py") || die "cannot list installed agents"
+  for name in "${declare_order[@]}"; do
+    [[ $name == "$self" ]] && continue
+    local spec=${tiers[AGENT_$(var_name "$name")]}
+    role=${spec%%:*}
+    role_is_conductor "$role" && continue
+    local full=$name${suffix:+-$suffix}
+    local id; id=$(jq -r --arg n "$full" '.[$n].id // empty' <<<"$ids")
+    if [[ -z $id ]]; then
+      echo "install: roster for $self: $full is not installed; left out" >&2
+      continue
+    fi
+    tier=${agent_tier[$name]:-${spec#*:}}
+    v=$(tier_var "$tier")
+    line="| \`$full\` | \`$id\` | $role | $tier | ${tiers[${v}_HARNESS]} | \`${tiers[${v}_MODEL]}\` | ${tiers[${v}_EFFORT]} | ${tiers[${v}_VENDOR]} |"
+    [[ -n ${agent_role[$name]:-} ]] || line+=" (not reinstalled with this conductor)"
+    out+=$line$'\n'
+    found=1
+  done
+  ((found)) || die "roster for $self: no worker of suffix '${suffix:-<none>}' is installed"
+  printf '| agent | agent_id | role | tier | harness | model | effort | vendor |\n|---|---|---|---|---|---|---|---|\n%s' "$out"
+}
+
+render() {
+  # Substitute ${AK_*} from the environment. config.yaml must have no
+  # ${...} left at all; other files only no ${AK_*} (skills may show shell).
+  "$py" -I -c '
 import os, re, sys
-path = sys.argv[1]
+path, strict = sys.argv[1], sys.argv[2] == "strict"
 text = open(path, encoding="utf-8").read()
 def sub(m):
     key = m.group(1)
@@ -157,18 +202,50 @@ def sub(m):
         sys.exit(f"install: {path}: ${{{key}}} has no value")
     return os.environ[key]
 text = re.sub(r"\$\{(AK_[A-Z_]+)\}", sub, text)
-left = re.findall(r"\$\{[^}]*\}", text)
+left = re.findall(r"\$\{[^}]*\}" if strict else r"\$\{AK_[^}]*\}", text)
 if left:
     sys.exit(f"install: {path}: unresolved {left}")
 open(path, "w", encoding="utf-8").write(text)
-' "$stage/config.yaml"
+' "$1" "$2"
+}
+
+for agent in "${ordered[@]}"; do
+  tier=${agent_tier[$agent]}
+  role=${agent_role[$agent]}
+  v=$(tier_var "$tier")
+  name=$agent${suffix:+-$suffix}
+  record=$(record_for "$agent")
+  if ((dry_run)); then
+    echo "dry-run: would install $name ($record)"
+    continue
+  fi
+  roster=""
+  if is_conductor "$agent"; then
+    roster=$(roster_for "$agent") || exit 1
+  fi
+  # `omnigent agent add DIR` expands ${VAR} only in secret-bearing fields
+  # (connections, auth, MCP env), not in name/description/executor, so
+  # render a staged copy. -L copies kit skills symlinked into the role.
+  stage=$(mktemp -d)
+  trap 'rm -rf "$stage"' EXIT
+  cp -rL "$kit/agents/$role/." "$stage/"
+  export AK_NAME=$name AK_SUFFIX=${suffix:+-$suffix} AK_ROLE=$role AK_TIER=$tier \
+    AK_HARNESS=${tiers[${v}_HARNESS]} AK_MODEL=${tiers[${v}_MODEL]} \
+    AK_EFFORT=${tiers[${v}_EFFORT]} AK_VENDOR=${tiers[${v}_VENDOR]} \
+    AK_RECORD=$record AK_ROSTER=$roster
+  render "$stage/config.yaml" strict
+  [[ -f $stage/prompt.md ]] && render "$stage/prompt.md" loose
   omnigent agent add "$stage"
   rm -rf "$stage"; trap - EXIT
+  ids=$("$py" -I "$kit/scripts/agent_ids.py") || die "cannot list installed agents after adding $name"
+  agent_id=$(jq -r --arg n "$name" '.[$n].id // empty' <<<"$ids")
+  version=$(jq -r --arg n "$name" '.[$n].version // empty' <<<"$ids")
+  [[ -n $agent_id ]] || die "$name was added but the server does not list it"
   jq -cn --arg name "$name" --arg role "$role" --arg tier "$tier" \
-    --arg harness "${tiers[${v}_HARNESS]}" --arg model "${tiers[${v}_MODEL]}" \
-    --arg effort "${tiers[${v}_EFFORT]}" --arg commit "$commit" --argjson dirty "$dirty" \
-    --arg at "$(date -u +%FT%TZ)" \
-    '{at:$at,name:$name,role:$role,tier:$tier,harness:$harness,model:$model,effort:$effort,commit:$commit,dirty:$dirty}' \
+    --arg harness "$AK_HARNESS" --arg model "$AK_MODEL" --arg effort "$AK_EFFORT" \
+    --arg vendor "$AK_VENDOR" --arg commit "$commit" --argjson dirty "$dirty" \
+    --arg id "$agent_id" --arg version "$version" --arg at "$(date -u +%FT%TZ)" \
+    '{at:$at,name:$name,id:$id,version:$version,role:$role,tier:$tier,harness:$harness,model:$model,effort:$effort,vendor:$vendor,commit:$commit,dirty:$dirty}' \
     >>"$kit/state/installs.jsonl"
-  echo "installed $name ($record)"
+  echo "installed $name id $agent_id v$version ($record)"
 done

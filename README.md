@@ -1,23 +1,42 @@
 # agent-kit
 
-Generic role agents and (later) orchestration skills, installed on an
-Omnigent server. Repo-specific procedures stay in each repo; this kit only
-names a phase and reads the repo's `AGENTS.md` and procedure skill.
+Generic role agents and orchestration skills, installed on an Omnigent
+server. Repo-specific procedures stay in each repo; this kit only names a
+phase and reads the repo's `AGENTS.md` and the procedure its manifest maps
+that phase to.
 
-Design and order of work: ianepreston/nixos#1491. This is the step 1 spike:
-the `critic` role, `tiers.env` and `install`.
+Design and order of work: ianepreston/nixos#1491.
 
 ## Layout
 
-- `agents/<role>/config.yaml` + `prompt.md`: one Omnigent agent per role.
-  Model-independent: harness, model and effort are `${AK_*}` placeholders
-  that `install` renders.
+- `agents/<role>/config.yaml` + `prompt.md`: one role. Model-independent:
+  name, harness, model and effort are `${AK_*}` placeholders that `install`
+  renders.
+  - `conductor`: dispatches to the workers and publishes; writes no code
+    (`read_only_os`, `blast_radius` ASK, purpose guard, `spawn_bounds`).
+  - `builder`: implements one packet, leaves edits uncommitted
+    (`worktree_guard`, `blast_radius` DENY).
+  - `critic`: report-only reviewer (`read_only_os`, `blast_radius` DENY).
+  - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY).
+  - Only the conductor sets `spawn: true`. Without it Omnigent registers no
+    `sys_session_create`/`send`, so workers have no tool to delegate with.
 - `tiers.env`: the only place a model id appears. A tier is
-  `<TIER>_HARNESS`, `<TIER>_MODEL`, `<TIER>_EFFORT`; a role picks one with
-  `ROLE_<role>=<tier>`.
-- `install`: preflights every tier the selected roles use, then installs.
-- `scripts/harness_ready.py`: reads this host's `configured_harnesses` from
-  the server (run by `install` with the omnigent CLI's Python).
+  `<TIER>_HARNESS`, `<TIER>_MODEL`, `<TIER>_EFFORT`, `<TIER>_VENDOR`. An
+  agent is a role on a tier: `AGENT_<name>=<role>:<tier>`. So
+  `builder-strong` is the builder role on a Claude tier, and `critic-alt` is
+  the critic on `review-alt`, for when the implementer shares the default
+  critic's vendor.
+- `skills/<name>/`: orchestration skills. `delegate` (one task, one worker)
+  is bundled into the conductor through the symlink
+  `agents/conductor/skills/delegate`, so a candidate conductor carries its
+  own copy.
+- `skills/delegate/references/manifest.md`: draft schema of a repo's
+  `.agents/factory.yaml` (phase → procedure).
+- `install`: preflights every tier the selected agents use, then installs.
+- `scripts/harness_ready.py`, `scripts/agent_ids.py`: read this host's
+  `configured_harnesses` and the installed agents' ids from the server (run
+  by `install` with the omnigent CLI's Python, through private helpers:
+  recheck them when omnigent is bumped).
 - `state/installs.jsonl` (git-ignored): one line per install.
 
 ## Install
@@ -25,13 +44,14 @@ the `critic` role, `tiers.env` and `install`.
 ```sh
 ./install
 ./install --suffix cand-$(git rev-parse --short HEAD)
-./install --tier critic=review-alt
+./install --tier critic=review-alt critic
 ./install --dry-run
 ```
 
-The first form installs or replaces every role. The second installs
-`critic-cand-<sha>` next to the live `critic`. The third overrides a role's
-tier for one run. `--dry-run` runs only the preflight.
+The first form installs or replaces every agent. The second installs
+`<agent>-cand-<sha>` beside each live one, and that candidate conductor
+dispatches to the candidate workers. The third overrides one agent's tier
+for one run. `--dry-run` runs only the preflight.
 
 The preflight checks, for each tier in use, that:
 
@@ -44,11 +64,17 @@ The preflight checks, for each tier in use, that:
 Any other harness fails closed. If any tier fails, `install` exits non-zero
 before any `omnigent agent add`, so installed agents are left as they were.
 
-`install` renders the `${AK_*}` placeholders into a staged copy of the agent
-directory itself. `omnigent agent add DIR` only expands `${VAR}` in
-secret-bearing fields, not in `name`, `description` or `executor.*`.
-Re-adding an agent of the same name keeps its id and bumps its version. When
-the content is unchanged, it is a no-op.
+`install` renders the `${AK_*}` placeholders into a staged copy of the role
+directory itself, because `omnigent agent add DIR` expands `${VAR}` only in
+secret-bearing fields. Re-adding an agent of the same name keeps its id and
+bumps its version. When the content is unchanged, it is a no-op.
+
+Workers are installed before the conductor. Agents added with `omnigent
+agent add` are not listed by `sys_agent_list`, so the conductor's prompt
+gets a roster table with each worker's agent id, tier, harness, model,
+effort and vendor, and it launches workers by id.
 
 Each installed agent's description records the agent-kit commit, the dirty
-flag, and the resolved tier.
+flag, the role and the resolved tier; `state/installs.jsonl` adds the agent
+id and version. What a session actually ran on is read from the session
+itself, not from these (see `delegate`, step 7).

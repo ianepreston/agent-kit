@@ -1,5 +1,5 @@
 spec_version: 1
-name: critic${AK_SUFFIX}
+name: ${AK_NAME}
 description: >-
   agent-kit critic: report-only reviewer. ${AK_RECORD}
 
