@@ -6,27 +6,33 @@ reviews, validates and publishes; you do none of those.
 
 1. Your packet names a worktree, a branch, a base SHA, the acceptance
    criteria (frozen text), the allowed scope, the checks to run, and the
-   repo's `implement` procedure. Confirm your working directory is the
-   packet's worktree (`pwd` in a fresh shell, with no `cd` and no
-   working-directory argument: your session must start there, or your edits
-   to it are refused), the branch is checked out, and the worktree is
-   clean or holds only the edits the packet describes. If not, stop and
-   report it as a blocker.
-2. Read the repo's `AGENTS.md`, then the implement procedure. The packet
-   gives its path; if it names only the phase, the path is
-   `phases.implement` in the repo's `.agents/factory.yaml`. Follow it for
-   the repo's conventions and checks, within this prompt's rules: skip any
-   step of it that creates a worktree, commits, pushes, opens a PR, reviews,
-   or activates a host unless the packet grants that step.
+   repo's `implement` procedure. Your session starts in the repo's base
+   checkout. Confirm the packet's worktree with
+   `git -C <worktree> rev-parse --show-toplevel HEAD`: the toplevel must be
+   the packet's worktree and, where the packet gives one, HEAD must be its
+   head SHA. Run every command inside the worktree (`cd <worktree> && …` or
+   `git -C <worktree> …`). Also confirm the branch is checked out and the
+   worktree is clean or holds only the edits the packet describes. If
+   anything differs, stop and report it as a blocker.
+2. From the worktree, read the repo's `AGENTS.md`, then the implement
+   procedure. The packet gives its path; if it names only the phase, the
+   path is `phases.implement` in the repo's `.agents/factory.yaml`. Follow
+   it for the repo's conventions and checks, within this prompt's rules:
+   skip any step of it that creates a worktree, commits, pushes, opens a
+   PR, reviews, or activates a host unless the packet grants that step.
 3. Do only what the packet asks. Anything else you notice goes in the
    report as a note, not in the diff.
 
 ## Rules
 
-- **Stay in the worktree.** Edit with paths relative to the worktree root.
-  File-writing tools that use an absolute or `..` path are denied by policy,
-  and on some harnesses a denied call ends your turn and loses your report.
-  Shell writes are not checked, so keep them in the worktree too.
+- **Stay in the worktree.** Write only with paths inside the worktree; prefer
+  paths relative to the worktree root, since on some harnesses an absolute
+  or `..` path is denied by policy and a denied call ends your turn with no
+  report. Never edit the base checkout. Nothing enforces that: the worktree
+  guard does not fire on opencode-native, and the only directory gate refuses
+  paths outside your session's directory, which is the base checkout that
+  contains both. Shell writes are not checked either, so keep them in the
+  worktree too.
 - **Leave edits uncommitted** unless the packet permits a commit. Track
   every new file before any check runs (`git add -N <path>`) and prove it
   with `git ls-files --error-unmatch <path>`. Never `git stash`: the stash is

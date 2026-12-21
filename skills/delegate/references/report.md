@@ -40,14 +40,14 @@ The conductor appends one per worker session, after the worker's
 FACTORY-REPORT, as this exact block in a code fence: same keys, same order,
 one line each, so it can be parsed like the FACTORY-REPORT. A table or prose
 summary may come before it, never instead of it. Values come from the
-session (`sys_session_get_info` with usage, `sys_agent_get`), not from
-`tiers.env`; the parenthesized notes below say where, and are not part of
-the line.
+session (`sys_session_get_info` with usage, `sys_agent_get`), the packet,
+and the conductor's base-checkout check, not from `tiers.env`; the
+parenthesized notes below say where, and are not part of the line.
 
 ```text
 AGENT-KIT-RUN
 task: <what was delegated, one line>
-session: <conversation_id> title <title> workspace <dir>   (session info)
+session: <conversation_id> title <title> worktree <dir>   (session info and packet)
 agent: <name> id <agent_id> v<version>
 agent-kit: <commit> dirty=<true|false>        (from the agent description)
 intended: <tier> = <harness> <model> effort <effort> vendor <vendor>   (roster row)
@@ -58,10 +58,13 @@ procedure: <path> at <repo commit> | none (scout) | <path> (no manifest)
 repo: <repo path> base <sha> head <sha>
 refs: fetched | not-refreshed (<reason>) | none; head verified via <method>
 corrections: none | <n>: <one-line cause>; ...
+base-checkout: unchanged | changed (<paths>)   (conductor's check)
 escalations: none | <from> -> <to>: <trigger>; ...
 END-AGENT-KIT-RUN
 ```
 
+- `session`: `worktree` is the packet's worktree the worker worked in; the
+  session itself runs in the conductor's workspace.
 - `usage`: one entry per model, separated by `; `. Write a dollar figure
   only when the session reports a nonzero cost: `<model>=$<cost>`. If the
   cost is 0 or missing and the model has tokens above 0, write
@@ -75,3 +78,8 @@ END-AGENT-KIT-RUN
 - `corrections`: `none` when no correction was sent; otherwise one
   `<n>: <one-line cause>` entry per correction, numbered from 1 and
   separated by `; `.
+- `base-checkout`: `unchanged` when the base checkout's HEAD and status
+  (ignoring paths under `.worktrees/`) matched the snapshot taken before
+  the worker's first send at every turn check; otherwise
+  `changed (<paths>)`, listing the changed paths, or `HEAD` if HEAD moved,
+  comma-separated.
