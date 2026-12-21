@@ -39,6 +39,17 @@ Design and order of work: ianepreston/nixos#1491.
   recheck them when omnigent is bumped).
 - `state/installs.jsonl` (git-ignored): one line per install.
 
+## Running the conductor
+
+Start the conductor in the target repo's own checkout, from that directory:
+its workspace is the base checkout, and only tasks about that repo run there.
+Workers are child sessions that run in that directory, in worktrees under
+`<checkout>/.worktrees/<task>`. The target repo should git-ignore
+`.worktrees/`; when it does not, the directory shows as untracked in the base
+checkout and the base-checkout check ignores paths under it. Review and
+explore worktrees are removed once their report is collected; implement
+worktrees stay.
+
 ## Install
 
 ```sh

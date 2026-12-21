@@ -10,6 +10,12 @@ prepare where it runs, write its packet, dispatch it, collect its
 FACTORY-REPORT, record what it actually ran on, and report back. Workers
 never delegate further, and you never do a worker's job yourself.
 
+## Where you run
+
+Your workspace must be the checkout of the repo the task is about. If the
+task is about another repo, stop and ask the user to start the conductor
+in that repo's checkout.
+
 ## 1. Choose the worker
 
 | task | role | purpose | default agent |
@@ -32,8 +38,9 @@ review same-vendor.
 **Escalation** (implementation only). Start on `builder`. Move to
 `builder-strong`, in a new session, on the first of: the packet's checks
 still fail after builder's own fix attempt; the critic returns a blocking
-finding; a second correction cycle is needed; or the user marked the task
-`hard`. Record each escalation and its trigger in the run record.
+finding; a second fix cycle on the worker's own output is needed; or the
+user marked the task `hard`. Record each escalation and its trigger in the
+run record.
 
 ## 2. Resolve the repo procedure
 
@@ -53,22 +60,46 @@ Record the procedure path and the repo commit it was read at.
 
 ## 3. Prepare where it runs
 
-Always give the worker an absolute directory; it confirms it before working.
+Your workspace is the repo's base checkout. Every worktree goes under
+`<conductor workspace>/.worktrees/<task>`. Workers start in your workspace,
+so give them the worktree path relative to that start directory
+(`.worktrees/<task>`) and absolute
+(`<conductor workspace>/.worktrees/<task>`). The target repo should
+git-ignore `.worktrees/`; when it does not, it shows as untracked in the
+base checkout, and the base-checkout check in step 5 ignores paths under
+`.worktrees/`.
 
-- **Review**: a throwaway detached worktree at the head under review, from
-  freshly fetched refs:
-  `git -C <repo> fetch origin` then
-  `git -C <repo> worktree add --detach <dir> <head>`. For a PR take
+Resolve base and head from freshly fetched refs. Check the fetch's exit
+status every time: a non-zero exit is a failed refresh, not an empty
+answer. Record the result in `refs`
+([run record](references/report.md#run-record)), including a base branch
+tip that could not be refreshed.
+
+- **Fetch succeeded**: resolve from `origin/...`. For a PR take
   `baseRefName`, `headRefOid`, `body` and `url` from
   `gh pr view <N> --json …`; base is
-  `git merge-base origin/<baseRefName> <head>`. For uncommitted edits use
-  the repo procedure's snapshot recipe and review the snapshot SHA.
-- **Implement**: an existing worktree and branch the user named, or a new
-  one from freshly fetched `origin/<default>` per the repo's `AGENTS.md`.
-  Never the user's own checkout. It stays after the turn: the edits are in
-  it.
-- **Explore**: the repo checkout as it is, or a detached worktree when the
-  question is about a specific revision.
+  `git merge-base origin/<baseRefName> <head>`.
+- **Fetch failed** (for example ssh needs a key PIN, or git config rewrites
+  an https URL to ssh): do not continue on local refs as if they were
+  fresh. Fall back to `gh`, which uses the gh token rather than ssh: take
+  `headRefOid` and `baseRefName` from
+  `gh pr view <N> --json headRefOid,baseRefName`, and confirm the head
+  commit exists with `gh api repos/<o>/<r>/commits/<sha>` or
+  `gh pr checkout` in the worktree. If the head SHA `gh` reports is not
+  present locally, stop and report it as a blocker; do not review a
+  different commit. Resolve base from the local `origin/<baseRefName>` and
+  record that its tip could not be refreshed.
+- **Review**: a throwaway detached worktree at the head under review:
+  `git worktree add --detach .worktrees/<task> <head>`. For uncommitted
+  edits use the repo procedure's snapshot recipe and review the snapshot
+  SHA.
+- **Implement**: an existing worktree the user named if it is under
+  `.worktrees/`, or `git worktree add .worktrees/<task> -b <branch>
+  origin/<default>` per the repo's `AGENTS.md`. Never the base checkout.
+  It stays after the turn: the edits are in it.
+- **Explore**: the base checkout as it is, or a detached worktree when the
+  question is about a specific revision:
+  `git worktree add --detach .worktrees/<task> <rev>`.
 
 ## 4. Write the packet
 
@@ -78,9 +109,10 @@ PR body) in the packet; when it is long, write it to a file outside the repo
 and its worktree and give the absolute path and its `sha256sum`, so the run
 can be replayed from exactly what the worker saw.
 
-- **All roles**: the absolute directory; the role; the procedure path (or
-  "none" for a scout); what is out of scope; "do not delegate"; the
-  required report (each role's prompt holds its FACTORY-REPORT block).
+- **All roles**: the worktree path, relative and absolute (step 3); the
+  role; the procedure path (or "none" for a scout); what is out of scope;
+  "do not delegate"; the required report (each role's prompt holds its
+  FACTORY-REPORT block).
 - **Review**: base SHA, head SHA, PR URL and the PR body verbatim (the
   procedure's privacy scan covers it); the acceptance criteria as frozen
   text (the issue body and the comments that changed the design, not a link
@@ -95,52 +127,92 @@ can be replayed from exactly what the worker saw.
 
 ## 5. Dispatch
 
-A worker must run **in** its directory. A child session
-(`sys_session_create` with the default placement) inherits your workspace,
-not the packet's directory, so an opencode-native builder's edits to the
-worktree are refused as outside its directory and its turn ends with no
-report. Launch every worker as a host session on its directory instead:
+Launch every worker as a child session and drive it with `sys_session_send`:
 
-1. Your `host_id`: `sys_session_get_info()` with no session_id. A
-   sub-session's is null: use the first non-null `host_id` up its
-   `parent_session_id` chain.
-2. `sys_session_create(agent_id=<roster agent_id>, placement="host",
-   host_id=<host_id>, workspace=<absolute dir from step 3>,
+1. `sys_session_create(agent_id=<roster agent_id>, placement="child",
    title=<role>-<subject>-<n>)` with no message, so the session starts
-   idle. Record the returned `conversation_id`.
-3. `sys_session_get_info(session_id=<conversation_id>)`: `workspace` must be
-   the packet's directory. Anything else: do not send; report it.
-4. `sys_session_message(session_id=<conversation_id>, message=<packet>)`.
-   The packet's first line is `purpose: <purpose from step 1>`. This
-   message, and every continuation, is what the user asked you to do by
-   asking you to delegate.
+   idle. Record the returned `conversation_id`. A child runs on your
+   runner, in your workspace (the repo's base checkout), and is nested
+   under you in the UI; it cannot be given a directory of its own.
+2. `sys_session_send(session_id=<conversation_id>,
+   args={input: <packet>, purpose: <purpose from step 1>})`. It returns at
+   once with status `launching`. This dispatch, and every continuation, is
+   what the user asked you to do by asking you to delegate.
 
-If create or message errors, times out or returns no handle, the session
-may still exist: `sys_session_list(created_by_this_session=true)` and look
-for the title before trying again. Found: use it. Not found: retry under a
-new title. A message that was `queued` was accepted: never resend it.
+If create or send errors, times out or returns no handle, the session may
+still exist: `sys_session_list(created_by_this_session=true)` and look for
+the title before trying again. Found: use it. Not found: retry under a new
+title. A send that was `queued` was accepted: never resend it.
 
-**Wait for the turn.** A host session's replies are not forwarded to you
-and there is no wake notice. `sys_timer_set(seconds=60, repeat=true,
-note=<conversation_id>)`, and end your own turn saying what is running. On
-each firing, `sys_session_get_info(session_id=…)`: still `running`, keep
-waiting; `idle` (or failed), `sys_timer_cancel` and go to step 6. Answer
-any `pending_elicitations` only if the packet already covers them;
-otherwise ask the user.
+**Base-checkout check.** Before the first send to a worker, record your
+workspace's HEAD and `git status --porcelain=v1 --untracked-files=all`,
+excluding paths under `.worktrees/`. After every worker turn, compare both.
+Any change: report it to the user with the paths, do not revert it
+yourself (you write no code), treat that worker turn as a failure, and
+record `changed (<paths>)` in the run record's `base-checkout` field;
+otherwise record `unchanged`.
+
+**Wait for the turn.** A worker finishes by waking you with a sub-agent
+completion notice and putting its final message in the inbox: the
+completion notice and `sys_read_inbox` are the primary signal. Use
+`sys_timer_set` only as a fallback for a notice that does not arrive.
+
+1. After sending the packet, set one fallback timer for the first check at
+   about 10 minutes: `sys_timer_set(seconds=600, note=<conversation_id>)`.
+   Timers of 2 minutes or more in a top-level session are saved on the
+   server when it supports that; shorter timers, and timers in sub-agents
+   or side chats, live only in runner memory. Check `durable` in the
+   result. When it is `false`, the timer is lost on a runner restart:
+   still rely on the completion notice and `sys_read_inbox`, and on the
+   user's next turn or any later wake-up, check the worker's status before
+   assuming it is still running. Do not use a repeating timer.
+2. When a completion notice arrives, call `sys_read_inbox`, then
+   `sys_timer_cancel`, run the base-checkout check for that turn, and go to
+   step 6. When the timer fires, drain `sys_read_inbox` first, then
+   `sys_session_get_info(session_id=…)`:
+   - `idle` or failed: `sys_timer_cancel`, run the base-checkout check for
+     that turn, and go to step 6.
+   - `running` with pending requests (`pending_elicitations` or an
+     approval): tell the user what it is waiting for. Answer them only if
+     the packet already covers them; otherwise ask the user.
+   - `running`, no pending request, and recent last activity: say nothing
+     to the user, or at most one short line, and never repeat the same
+     status. Reschedule with twice the interval, capped at about 30
+     minutes (10, 20, 30, 30, … minutes).
+   - `running` but quiet past the stall threshold, 10 minutes since its
+     last activity: tell the user it has gone quiet and what it was last
+     doing.
+3. Tell the user when the worker finishes, blocks, waits on an approval, or
+   has gone quiet past the threshold.
 
 ## 6. Collect the report
 
 A worker turn's outcome is its final message's FACTORY-REPORT block
-([contract](references/report.md)), not its status or a summary. Read it
-with `sys_session_get_history(conversation_id=…)`, raising `tail_items` and
-`content_max_chars` until the last assistant message is whole.
+([contract](references/report.md)), not its status or a summary. Collect it
+from the `sys_read_inbox` result. When the inbox text is truncated or
+missing, read it with `sys_session_get_history(conversation_id=…)`, raising
+`tail_items` and `content_max_chars` until the last assistant message is
+whole.
 
 - **Block present and complete**: that is the outcome.
-- **Missing or incomplete**: continue the **same** session once
-  (`sys_session_message`, then wait as in step 5), asking it to end its
-  turn with its FACTORY-REPORT. On opencode-native a policy denial ends the
-  worker's turn with no final message; this continuation is what recovers
-  it. Quote the denied call from the history in your report.
+- **`verdict: BLOCKED` from a mistake in the packet** (the body's reason
+  names a wrong path, missing input, wrong base or wrong procedure): the
+  worker did its job. Fix the packet and send the correction to the
+  **same** child (`sys_session_send(session_id=<conversation_id>,
+  args={input: <correction>, purpose: <same purpose>})`) so it keeps its
+  context; do not start a new session. The correction must say that the new
+  FACTORY-REPORT replaces the earlier one. Wait as in step 5.
+  Record each correction in `corrections` ([run record
+  format](references/report.md#run-record)). Send at most two corrections
+  per worker session; if a second correction still leaves a packet error,
+  stop and report to the user.
+- **Missing or incomplete**: continue the **same** child once
+  (`sys_session_send(session_id=<conversation_id>, args={input:
+  <continuation>, purpose: <same purpose>})`, then wait as in step 5),
+  asking it to end its turn with its FACTORY-REPORT. On opencode-native a
+  policy denial ends the worker's turn with no final message; this
+  continuation is what recovers it. Quote the denied call from the history
+  in your report.
 - **Still missing**: the task failed; say so. Never treat a failed or
   silent worker as "no findings".
 
@@ -174,9 +246,11 @@ implementation), then the worker's FACTORY-REPORT block verbatim, then the
 `AGENT-KIT-RUN` block exactly as [the format](references/report.md#run-record)
 gives it (a summary table may come before it, never in its place). Then:
 
-- **Review**: `git -C <repo> worktree remove <dir>` once the session is no
-  longer running. A refusal means something wrote to the worktree: keep it
-  and report its `git status --short`.
+- **Review and explore**: `git -C <repo> worktree remove <dir>` after the
+  report is collected and the session is no longer running, when the worker
+  used a worktree (an explore on the base checkout has none). A refusal
+  means something wrote to the worktree: keep it and report its
+  `git status --short`.
 - **Implement**: leave the worktree and say where it is. Publish (commit,
   push, PR) only when the user asks, following the repo's rules.
 - Post nothing to GitHub unless the user asks.
