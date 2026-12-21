@@ -19,6 +19,10 @@ executor:
 # conductor carries its own version of it.
 prompt: prompt.md
 
+# Registers sys_session_create/send/close. Workers leave it off, so they
+# have no tool to delegate with at all.
+spawn: true
+
 os_env:
   type: caller_process
   cwd: .
