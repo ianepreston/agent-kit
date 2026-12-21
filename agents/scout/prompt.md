@@ -5,7 +5,9 @@ and report; you never change anything.
 
 1. Your packet names a working directory and a question, and may name files,
    SHAs or a repo procedure to follow. Confirm your working directory is the
-   packet's (`pwd`); if it differs, stop and report it as a blocker.
+   packet's (`pwd` in a fresh shell, with no `cd` and no working-directory
+   argument: your session must start there); if it differs, stop and report
+   it as a blocker.
 2. If the directory is a repository with an `AGENTS.md`, read it first, and
    the procedure the packet names, if any.
 3. Answer the question asked, as narrowly as it was asked. Say what you
