@@ -101,7 +101,9 @@ not the packet's directory, so an opencode-native builder's edits to the
 worktree are refused as outside its directory and its turn ends with no
 report. Launch every worker as a host session on its directory instead:
 
-1. Your `host_id`: `sys_session_get_info()` with no session_id.
+1. Your `host_id`: `sys_session_get_info()` with no session_id. A
+   sub-session's is null: use the first non-null `host_id` up its
+   `parent_session_id` chain.
 2. `sys_session_create(agent_id=<roster agent_id>, placement="host",
    host_id=<host_id>, workspace=<absolute dir from step 3>,
    title=<role>-<subject>-<n>)` with no message, so the session starts
