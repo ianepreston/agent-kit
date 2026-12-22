@@ -25,6 +25,26 @@ Record the snapshot SHA as the reviewed head for this cycle and its tree
 (`git -C <worktree> rev-parse <snapshot>^{tree}`). A later edit is a new
 snapshot and a new review.
 
+## Review worktree
+
+The snapshot moves no ref: the task worktree's HEAD is still the base, and
+the critic refuses a worktree whose HEAD is not its packet's head. Give each
+review cycle `<n>` its own throwaway detached worktree at the snapshot, as
+`delegate`'s [step 3](../../delegate/SKILL.md#3-prepare-where-it-runs)
+does for a review:
+
+```sh
+git -C <checkout> worktree add --detach .worktrees/<task>-review-<n> <snapshot>
+```
+
+The worktree's HEAD keeps the snapshot commit reachable while it exists.
+After the report is collected and the critic session is no longer running,
+remove it with `git -C <checkout> worktree remove .worktrees/<task>-review-<n>`
+([`delegate` step 8](../../delegate/SKILL.md#8-report-and-clean-up)); a
+refusal means something wrote to it: keep it and report its
+`git status --short`. Keep the snapshot SHAs in task state and the report:
+a later delta review diffs them.
+
 ## Choose the critic
 
 The critic's vendor must differ from the vendor of **every** model that
@@ -44,11 +64,12 @@ implemented the change:
 
 Use the `delegate` packet rules and add:
 
-- the worktree (relative and absolute), base SHA, the snapshot head SHA and
-  its tree;
+- the review worktree `.worktrees/<task>-review-<n>` (relative and
+  absolute), base SHA, the snapshot head SHA (its HEAD) and its tree;
 - the repo's review procedure path read at the base commit;
-- the frozen acceptance criteria: path + sha256 of the frozen issue file and
-  the text quoted when short;
+- the frozen acceptance criteria: the worker copy
+  `.worktrees/<task>.inputs/issue.md` (relative and absolute) + its sha256,
+  and the text quoted when short;
 - the acceptance bar: the acceptance criteria plus correctness, security or
   data-loss defects reachable in normal use;
 - the draft commit message and PR body, so the privacy scan covers them;
@@ -75,7 +96,8 @@ PR.
 
 From the second review cycle on, dispatch a **delta review** per the repo's
 review procedure: give the critic the prior cycle's findings, the diff since
-the last reviewed head (or the interdiff of the PR base/head diffs when the
+the last reviewed head (`git diff <previous-snapshot> <snapshot>`, or the
+interdiff of the PR base/head diffs when the
 base moved), and the acceptance bar. The critic verifies each prior finding
 as fixed or still open, reviews the changed lines, and reports a new finding
 outside the changed lines as non-blocking unless it is a

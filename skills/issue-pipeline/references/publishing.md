@@ -16,10 +16,15 @@ Do not publish until all of these hold:
    blocking finding from earlier cycles is resolved.
 3. The manifest's `check` passed at that tree, and required validation
    passed (or the user accepted its absence in writing).
-4. The user's request, read through the manifest's `grants` pointer in the
-   repo's `AGENTS.md`, covers knocking out a commit, pushing the branch and
-   opening a PR. A request only to inspect or take a look does not. Not
-   covered: stop and ask. Never merge or post comments unasked.
+4. The user's request covers publication (commit, push of the task branch,
+   PR) under the target repo's rules: its `AGENTS.md`, reached through the
+   manifest's `grants` pointer, and the procedures that `AGENTS.md` or the
+   phase procedures delegate that authority to (for example, a repo's
+   issue-resolution procedure may state that a request to resolve an issue
+   authorizes the push and PR). Read them at the base commit; do not infer
+   authority the text does not give. A request only to inspect or take a
+   look does not cover publication. When it is unclear whether the request
+   covers it, stop and ask. Never merge or post comments unasked.
 5. Every new file in the reviewed diff is tracked (`git add -N` at least);
    no stray untracked file is in the worktree.
 
@@ -29,11 +34,23 @@ Record the repo commit the `publish` procedure was read at with
 ## Commit in the repo's dev environment
 
 Stage only the reviewed paths, then commit from the worktree with the
-manifest's `dev_environment.command_prefix`:
+manifest's `dev_environment.command_prefix`, the message on stdin (you
+cannot write a message file):
 
 ```sh
-(cd <worktree> && <command_prefix> git commit -F <message-file>)
+(cd <worktree> && <command_prefix> git commit -F - <<'EOF'
+<area>: <subject>
+
+<body>
+EOF
+)
 ```
+
+Quote the heredoc delimiter (`<<'EOF'`) so the shell expands nothing in
+the message, and choose a delimiter that does not occur in it. The prefix
+runs `git` with the same stdin; if a prefix does not pass stdin through
+(the commit fails with an empty message), stop and ask rather than
+writing a file.
 
 The prefix from the manifest prepares the fresh worktree's environment
 (for example, materialises ignored hook configuration): never skip it, set a
@@ -84,13 +101,34 @@ Only after the push succeeds, create the PR:
 
 ```sh
 gh pr create --repo <owner>/<repo> --base <default-branch> \
-  --head <branch> --title <title> --body-file <body-file>
+  --head <branch> --title '<title>' --body-file - <<'EOF'
+Closes #<N>.
+...
+EOF
 ```
 
-The body follows `phases.publish`; at minimum it names `Closes #<N>.`, what
-changed, design calls made, what is out of scope, validation commands and
-outcomes (including failed, skipped and deferred checks), and remaining
-limits. Check the active `gh` account and repository before writing. If a PR
+The body goes in on stdin with a quoted heredoc, for the same reasons as
+the commit message. It follows `phases.publish`; at minimum it names
+`Closes #<N>.`, what changed, design calls made, what is out of scope,
+validation commands and outcomes (including failed, skipped and deferred
+checks), and remaining limits. It also carries the run evidence, so the
+PR reports how the change was made:
+
+- **Escalations**: each `from -> to` with its trigger, or "none".
+- **Run records**: every worker session's `AGENT-KIT-RUN` block verbatim
+  (implementer, critic and validate sessions), for example in a collapsed
+  `<details>` section, followed by the task state path in the form
+  `<agent-kit>/state/tasks/<owner>/<repo>/<task>/`. Check each block
+  against the repo's PII rules first; where a field would break them (for
+  example an absolute home-directory path), replace only that field's
+  value with a neutral form (a path relative to the checkout) and say so.
+  Never drop the resolved models, mismatches, corrections or escalations.
+
+The draft body the critic privacy-scans includes the run records known at
+review time; after review, add only the later `AGENT-KIT-RUN` blocks, the
+validation outcome and the critic's non-blocking notes, each checked
+against the PII rules. Check the active `gh` account and repository before
+writing. If a PR
 for the branch already exists on a rerun, verify it is open, same branch,
 same base and same repo; otherwise stop and ask instead of creating a
 duplicate.

@@ -306,6 +306,111 @@ class TaskStateTests(unittest.TestCase):
         self.run_cli("init", expect=2)
         self.run_cli("base", "--branch", "main", "--sha", BASE, expect=2)
 
+    def test_missing_on_uninitialized_task_is_an_error(self):
+        process = self.run_cli("missing", expect=2)
+        self.assertIn("not initialized", process.stderr)
+
+    def test_state_dirs_do_not_collide(self):
+        def init(repo):
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "init",
+                    "--root",
+                    str(self.root),
+                    "--repo",
+                    repo,
+                    "--task",
+                    TASK,
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+        init("a-b/c")
+        init("a/b-c")
+        self.assertTrue((self.root / "a-b" / "c" / TASK / "events.jsonl").is_file())
+        self.assertTrue((self.root / "a" / "b-c" / TASK / "events.jsonl").is_file())
+        self.init_task()
+        self.assertTrue((self.root / "owner" / "repo" / TASK / "events.jsonl").is_file())
+
+    def test_check_deferred_and_publish_phase(self):
+        self.init_task()
+        self.run_cli(
+            "check",
+            "--phase",
+            "validate",
+            "--command",
+            "make test-linux",
+            "--deferred",
+            "no linux builder reachable",
+        )
+        self.run_cli(
+            "check", "--phase", "publish", "--command", "git diff --check", "--exit", "0"
+        )
+        self.run_cli("check", "--command", "x", "--exit", "0", "--deferred", "y", expect=2)
+        self.run_cli("check", "--command", "x", expect=2)
+        self.run_cli("check", "--phase", "deploy", "--command", "x", "--exit", "0", expect=2)
+        checks = json.loads(self.run_cli("show").stdout)["checks"]
+        self.assertEqual(checks[0]["deferred"], "no linux builder reachable")
+        self.assertNotIn("exit", checks[0])
+        self.assertEqual(checks[1]["phase"], "publish")
+        self.assertEqual(checks[1]["exit"], 0)
+        missing = json.loads(self.run_cli("missing", expect=1).stdout)["missing"]
+        self.assertFalse(any(item.startswith("check") for item in missing), missing)
+
+    def test_only_deferred_checks_are_missing_an_exit_status(self):
+        self.init_task()
+        self.run_cli("check", "--command", "make test", "--deferred", "not run")
+        missing = json.loads(self.run_cli("missing", expect=1).stdout)["missing"]
+        self.assertIn("check command and exit status", missing)
+
+    def test_procedure_repo_commit_must_be_a_sha(self):
+        self.init_task()
+        self.run_cli(
+            "procedure",
+            "--phase",
+            "implement",
+            "--path",
+            "skills/implement/SKILL.md",
+            "--repo-commit",
+            "main",
+            expect=2,
+        )
+
+    def test_inputs_copies_the_frozen_issue_for_workers(self):
+        self.init_task()
+        self.run_cli("inputs", "--dir", str(Path(self.temp.name) / "x.inputs"), expect=2)
+        self.freeze_task()
+        inputs = Path(self.temp.name) / "checkout" / ".worktrees" / "issue-1.inputs"
+        result = json.loads(self.run_cli("inputs", "--dir", str(inputs)).stdout)
+        copy = inputs / "issue.md"
+        self.assertEqual(result["file"], str(copy.resolve()))
+        self.assertEqual(result["sha256"], hashlib.sha256(copy.read_bytes()).hexdigest())
+        self.run_cli("inputs", "--dir", str(inputs))
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"].count("inputs"), 1)
+        self.assertEqual(shown["inputs"]["sha256"], shown["issue"]["sha256"])
+        copy.write_text("tampered")
+        self.run_cli("inputs", "--dir", str(inputs), expect=2)
+
+    def test_later_run_record_for_a_session_replaces_the_earlier(self):
+        self.init_task()
+        self.record_run()
+        corrected = RUN_BLOCK.replace(
+            "corrections: none", "corrections: 1: wrong base SHA in packet"
+        )
+        self.run_cli("run", "--input", "-", stdin=corrected)
+        other = RUN_BLOCK.replace("session: conv_1 ", "session: conv_2 ")
+        self.run_cli("run", "--input", "-", stdin=other)
+        runs = json.loads(self.run_cli("show").stdout)["runs"]
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(runs[0]["corrections"], "1: wrong base SHA in packet")
+        self.assertEqual(runs[0]["updates"], 1)
+        self.assertTrue(runs[1]["session"].startswith("conv_2 "))
+
 
 if __name__ == "__main__":
     unittest.main()

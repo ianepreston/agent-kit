@@ -2,13 +2,14 @@
 """Record and inspect issue-pipeline task state in an append-only log.
 
 State lives outside the target repo and its worktree, under
-<agent-kit>/state/tasks/<owner>-<repo>/<task>/:
+<agent-kit>/state/tasks/<owner>/<repo>/<task>/ (owner and repo lowercased):
 
   events.jsonl   append-only events, one JSON object per line
   issue.md       frozen issue text and design-changing comments
 
-Commands: init, base, freeze-issue, procedure, check, run, escalation, head,
-publish, show, missing. See skills/issue-pipeline/references/state.md.
+Commands: init, base, freeze-issue, inputs, procedure, check, run,
+escalation, head, publish, show, missing. See
+skills/issue-pipeline/references/state.md.
 """
 
 import argparse
@@ -70,7 +71,10 @@ def task_dir(root, repo, task):
         raise StateError(f"bad --repo {repo!r}")
     if not TASK_RE.fullmatch(task):
         raise StateError(f"bad --task {task!r}")
-    return Path(root) / repo.replace("/", "-") / task
+    # GitHub owner and repo names are case-insensitive and contain no `/`,
+    # so <owner>/<repo>/<task> nesting cannot collide (a-b/c vs a/b-c).
+    owner, name = repo.lower().split("/")
+    return Path(root) / owner / name / task
 
 
 def check_sha(value, label, full=True):
@@ -119,6 +123,7 @@ def replay(events, repo, task):
         "task": task,
         "base": None,
         "issue": None,
+        "inputs": None,
         "procedures": {},
         "checks": [],
         "runs": [],
@@ -148,14 +153,31 @@ def replay(events, repo, task):
             }
         elif kind == "check":
             item = {"at": event["at"]}
-            for key in ("command", "exit", "phase", "timeout", "agent", "head"):
+            for key in (
+                "command",
+                "exit",
+                "deferred",
+                "phase",
+                "timeout",
+                "agent",
+                "head",
+            ):
                 if key in event:
                     item[key] = event[key]
             summary["checks"].append(item)
         elif kind == "run":
             fields = {key: event["fields"].get(key) for key in RUN_KEYS}
             fields["recorded_at"] = event["at"]
-            summary["runs"].append(fields)
+            session = session_id(fields.get("session"))
+            for index, earlier in enumerate(summary["runs"]):
+                if session and session_id(earlier.get("session")) == session:
+                    fields["updates"] = earlier.get("updates", 0) + 1
+                    summary["runs"][index] = fields
+                    break
+            else:
+                summary["runs"].append(fields)
+        elif kind == "inputs":
+            summary["inputs"] = {"file": event["file"], "sha256": event["sha256"]}
         elif kind == "escalation":
             summary["escalations"].append(
                 {
@@ -179,6 +201,13 @@ def replay(events, repo, task):
         else:
             continue
     return summary
+
+
+def session_id(value):
+    """The conversation id: the first word of a run record's `session` field."""
+    if not isinstance(value, str) or not value.split():
+        return None
+    return value.split()[0]
 
 
 def summarize(args):
@@ -281,10 +310,12 @@ def missing_fields(directory, summary):
         if not procedure or not procedure.get("path") or not procedure.get("repo_commit"):
             missing.append(f"{phase} procedure path and repo commit")
 
-    if not summary["checks"]:
+    if not any(check.get("exit") is not None for check in summary["checks"]):
         missing.append("check command and exit status")
     for index, check in enumerate(summary["checks"], 1):
-        if not check.get("command") or check.get("exit") is None:
+        if not check.get("command") or (
+            check.get("exit") is None and not check.get("deferred")
+        ):
             missing.append(f"check {index} command and exit status")
 
     if not summary["runs"]:
@@ -427,20 +458,50 @@ def cmd_freeze_issue(args):
     return 0
 
 
+def cmd_inputs(args):
+    directory = task_dir(args.root, args.repo, args.task)
+    events = read_events(directory)
+    issues = [event for event in events if event["event"] == "issue"]
+    if not issues:
+        raise StateError("freeze the issue before copying it for workers")
+    content = (directory / issues[-1].get("file", "issue.md")).read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    if digest != issues[-1].get("sha256"):
+        raise StateError("frozen issue.md no longer matches its recorded sha256")
+    destination = Path(args.dir).resolve() / "issue.md"
+    if destination.exists():
+        if destination.read_bytes() != content:
+            raise StateError(f"{destination} exists with different content")
+    else:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content)
+    if not any(
+        event["event"] == "inputs" and event.get("file") == str(destination)
+        for event in events
+    ):
+        append_event(
+            directory,
+            {"event": "inputs", "file": str(destination), "sha256": digest},
+        )
+    print(json.dumps({"file": str(destination), "sha256": digest}))
+    return 0
+
+
 def cmd_procedure(args):
     directory = task_dir(args.root, args.repo, args.task)
     read_events(directory)
     if args.phase not in PHASES:
         raise StateError(f"--phase must be one of {', '.join(PHASES)}")
-    if not args.path.strip() or not args.repo_commit.strip():
-        raise StateError("--path and --repo-commit must not be empty")
+    if not args.path.strip():
+        raise StateError("--path must not be empty")
+    repo_commit = check_sha(args.repo_commit, "--repo-commit", full=False)
     append_event(
         directory,
         {
             "event": "procedure",
             "phase": args.phase,
             "path": args.path,
-            "repo_commit": args.repo_commit,
+            "repo_commit": repo_commit,
         },
     )
     return 0
@@ -451,10 +512,16 @@ def cmd_check(args):
     read_events(directory)
     if not args.command.strip():
         raise StateError("--command must not be empty")
-    event = {"event": "check", "command": args.command, "exit": args.exit}
+    event = {"event": "check", "command": args.command}
+    if args.deferred is not None:
+        if not args.deferred.strip():
+            raise StateError("--deferred needs a reason")
+        event["deferred"] = args.deferred.strip()
+    else:
+        event["exit"] = args.exit
     if args.phase:
-        if args.phase not in ("implement", "review", "validate"):
-            raise StateError("--phase must be implement, review or validate")
+        if args.phase not in PHASES:
+            raise StateError(f"--phase must be one of {', '.join(PHASES)}")
         event["phase"] = args.phase
     if args.timeout is not None:
         if args.timeout < 0:
@@ -604,6 +671,14 @@ def build_parser():
     p.add_argument("--comment", action="append", default=[], help="included comment id")
     p.set_defaults(handler=cmd_freeze_issue)
 
+    p = task_parser(sub, "inputs", "copy the frozen issue where workers can read it")
+    p.add_argument(
+        "--dir",
+        required=True,
+        help="directory for the worker copy, e.g. <checkout>/.worktrees/<task>.inputs",
+    )
+    p.set_defaults(handler=cmd_inputs)
+
     p = task_parser(sub, "procedure", "record a resolved phase procedure")
     p.add_argument("--phase", required=True)
     p.add_argument("--path", required=True)
@@ -612,14 +687,16 @@ def build_parser():
 
     p = task_parser(sub, "check", "record a check command and exit status")
     p.add_argument("--command", required=True)
-    p.add_argument("--exit", required=True, type=int)
+    result = p.add_mutually_exclusive_group(required=True)
+    result.add_argument("--exit", type=int, help="the real exit status")
+    result.add_argument("--deferred", metavar="REASON", help="a check not run")
     p.add_argument("--phase")
     p.add_argument("--timeout", type=int)
     p.add_argument("--agent")
     p.add_argument("--head")
     p.set_defaults(handler=cmd_check)
 
-    p = task_parser(sub, "run", "record one worker turn's AGENT-KIT-RUN block")
+    p = task_parser(sub, "run", "record one worker session's AGENT-KIT-RUN block")
     p.add_argument("--input", help="file with an AGENT-KIT-RUN block, or - for stdin")
     p.add_argument("--field", action="append", default=[], help="KEY=VALUE run field")
     p.set_defaults(handler=cmd_run)

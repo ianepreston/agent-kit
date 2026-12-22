@@ -41,16 +41,19 @@ validation_host: dev-1           # the dev host for the validate phase
 - `grants`: a pointer, `<path>#<anchor>` (or just `<path>`), to the place in
   the repo where authorization and grants are stated. It is a pointer, never
   a copy of the grants. Read it at the base commit; do not cache its text in
-  agent-kit. `issue-pipeline` uses it to decide whether the user's request
-  covers the `validate` phase's deployment/validation actions and
-  publication.
+  agent-kit. `issue-pipeline` uses it, with the procedures the pointed-to
+  text delegates authority to, to decide whether the user's request covers
+  the `validate` phase's deployment/validation actions and publication.
 - `phases`: keys are agent-kit's phase names: `implement`, `review`,
   `validate`, `publish`. Values are file paths relative to the repo root,
   usually a `SKILL.md`, so a worker reads one file and follows its links. A
   missing phase means the repo has no procedure for it; the conductor asks
-  rather than guessing. `publish` is the repo's commit-message and PR-body
-  procedure; the conductor still follows `issue-pipeline`'s publication
-  checks.
+  rather than guessing. `publish` is the repo's commit-message, PR-body and
+  privacy procedure. Point it at a procedure that covers only those: the
+  conductor follows `issue-pipeline`'s publication rules (push only over an
+  operator-opened ControlMaster with no transport fallback, verify by tree
+  rather than SHA, leave the worktree in place), and they win over any
+  conflicting step in the procedure.
 - `check`: the repo's check command and its timeout in seconds. The command
   runs in the task worktree as `timeout <timeout> <command>`, prefixed by
   `dev_environment.command_prefix` when `dev_environment.apply_to_check` is

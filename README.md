@@ -15,7 +15,9 @@ Design and order of work: ianepreston/nixos#1491.
   - `conductor`: dispatches to the workers and publishes; writes no code
     (`read_only_os`, `blast_radius` ASK, purpose guard, `spawn_bounds`).
   - `builder`: implements one packet, leaves edits uncommitted
-    (`worktree_guard`, `blast_radius` DENY).
+    (`worktree_guard`, `blast_radius` DENY); for a `validate` packet it
+    runs the repo's validate procedure on a reviewed snapshot instead,
+    editing nothing.
   - `critic`: report-only reviewer (`read_only_os`, `blast_radius` DENY).
   - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY).
   - Only the conductor sets `spawn: true`. Without it Omnigent registers no
@@ -48,14 +50,14 @@ Design and order of work: ianepreston/nixos#1491.
   frozen issue text and sha256, procedures, checks with exit statuses,
   worker run records, escalations, final head/tree, publication and tree
   match) in an append-only log under
-  `state/tasks/<owner>-<repo>/<task>/`, with `show` and `missing`
+  `state/tasks/<owner>/<repo>/<task>/`, with `show` and `missing`
   subcommands. `scripts/task_state_test.py` tests it.
 - `scripts/harness_ready.py`, `scripts/agent_ids.py`: read this host's
   `configured_harnesses` and the installed agents' ids from the server (run
   by `install` with the omnigent CLI's Python, through private helpers:
   recheck them when omnigent is bumped).
 - `state/installs.jsonl` (git-ignored): one line per install.
-- `state/tasks/<owner>-<repo>/<task>/` (git-ignored): one directory per
+- `state/tasks/<owner>/<repo>/<task>/` (git-ignored): one directory per
   issue-pipeline task, with `events.jsonl` and the frozen `issue.md`.
 
 ## Running the conductor
@@ -68,9 +70,10 @@ procedures, and recording state under agent-kit's `state/tasks/`). Workers
 are child sessions that run in that directory, in worktrees under
 `<checkout>/.worktrees/<task>`. The target repo should git-ignore
 `.worktrees/`; when it does not, the directory shows as untracked in the base
-checkout and the base-checkout check ignores paths under it. Review and
-explore worktrees are removed once their report is collected; implement
-worktrees stay.
+checkout and the base-checkout check ignores paths under it. Review,
+validate and explore worktrees are removed once their report is collected;
+implement worktrees stay. `issue-pipeline` also puts the workers' copy of the
+frozen issue in `<checkout>/.worktrees/<task>.inputs/`.
 
 ## Install
 
