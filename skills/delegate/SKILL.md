@@ -169,18 +169,23 @@ A turn has ended only on one of:
   message, and it follows the most recent send (packet, correction or
   continuation). An assistant message followed by a tool call or tool
   result does not count.
-- `failed` status, or `idle` with an explicit error as the history's last
-  item. A denied or refused tool call is an explicit error: on
-  opencode-native a policy denial ends the worker's turn with no final
-  message.
+- `failed` status, or `idle` with an explicit error after the most recent
+  send that the worker did not carry on past: no assistant message and no
+  tool call by the worker comes after the error. Items that only report on
+  the error, such as its tool result or a harness notification, are not the
+  worker carrying on. A denied or refused tool call is an explicit error:
+  on opencode-native a policy denial ends the worker's turn with no final
+  message. An error before the most recent send belongs to an earlier turn
+  and does not count.
 - `idle` past the stall threshold: at two timer checks in a row the status
   is `idle`, the history has no item newer than at the previous check, and
   `last_activity_at` is more than 10 minutes old. Tell the user it has gone
   quiet and what its history last shows, and treat the turn as ended so
   step 6 can send its one continuation.
 
-Any other `idle` (the send, a tool call or a tool result as the history's
-last item) is not finished: reschedule as for `running`.
+Any other `idle` (for example the send, or a tool call or a tool result
+with no error, as the history's last item) is not finished: reschedule as
+for `running`.
 
 A child's status alone is not a finished signal. The issue that added this
 rule saw an opencode-native child report `idle` with only its packet in
@@ -204,7 +209,8 @@ children do the same, so this rule applies to every harness.
    `sys_session_get_history(conversation_id=…)`:
    - Ended by the rule above (`idle` with an assistant message as the last
      item after the latest send, `failed`, `idle` with an explicit error
-     such as a denied call as the last item, or `idle` past the stall
+     such as a denied call after the latest send and no assistant message
+     or tool call by the worker after it, or `idle` past the stall
      threshold): `sys_timer_cancel`, run the base-checkout check for that
      turn, and go to step 6.
    - Any other `idle`: not finished. Note the history's last item for the
