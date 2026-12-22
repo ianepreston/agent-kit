@@ -224,19 +224,35 @@ state).
    [Wait for the turn](../delegate/SKILL.md#wait-for-the-turn),
    [step 6](../delegate/SKILL.md#6-collect-the-report) and
    [step 7](../delegate/SKILL.md#7-record-what-it-ran-on).
-   Do not restate or bypass `delegate`'s wait rule.
+   Do not restate or bypass `delegate`'s wait rule. **Record every
+   session** right after `sys_session_create` returns, before the first
+   `sys_session_send`, for every worker this skill dispatches (implement,
+   review and validate alike):
+
+   ```sh
+   python3 "<kit>/scripts/task_state.py" dispatch --repo <owner>/<repo> \
+     --task <task> --session <conversation_id> --agent <roster agent name> \
+     --phase implement|review|validate --title <title>
+   ```
+
+   It is idempotent per conversation id, so after a create that errored and
+   was found again with `sys_session_list`, running it again is safe.
 4. Build the session's `AGENT-KIT-RUN` block per `delegate` step 7 (its
    `resolved` line comes from `sys_session_get_info`, not the tier file)
-   and record it in task state. There is one run record per worker session,
-   as in [the run record](../delegate/references/report.md#run-record):
-   record it after the session's first collected report, and record it
-   again when a later turn of the same session changes it (a correction or
-   continuation, new usage); the latest record for a session replaces the
-   earlier one. Record each escalation before the dispatch it causes:
+   and record it with the `verdict:` of the worker's `FACTORY-REPORT`.
+   There is one run record per worker session, as in
+   [the run record](../delegate/references/report.md#run-record): record it
+   after the session's first collected report, and again after **every**
+   later turn of the same session (a correction, a continuation or a fix
+   turn; its usage and verdict change), before the next dispatch; the
+   latest record for a session replaces the earlier one. A session that
+   ends with no report is still recorded, with `--verdict BLOCKED`. Record
+   each escalation before the dispatch it causes:
 
    ```sh
    python3 "<kit>/scripts/task_state.py" run --repo <owner>/<repo> \
-     --task <task> --phase implement --input - <<'EOF'
+     --task <task> --verdict <DONE|BLOCKED|APPROVE|REQUEST_CHANGES> \
+     --input - <<'EOF'
    AGENT-KIT-RUN
    task: ...
    ...
@@ -246,15 +262,19 @@ state).
      --task <task> --from builder --to builder-strong --trigger <trigger>
    ```
 
-   `--phase` is the phase the session ran (`implement`, `review` or
-   `validate`). Name agents in `escalation` exactly as the run records'
-   `agent:` field does (roster names, with any suffix), and list the
-   escalation in the escalated-to session's `escalations` field
-   (`builder -> builder-strong: <trigger>`). `run` validates all
-   `AGENT-KIT-RUN` fields, that `resolved` gives harness, model and effort,
-   and the `escalations` format; `missing` (step 8) checks that every phase
-   used has its sessions' run records and that escalations and run records
-   agree.
+   The phase comes from the session's `dispatch` record, and `--verdict`
+   must fit it (`DONE`/`BLOCKED` for implement and validate,
+   `APPROVE`/`REQUEST_CHANGES`/`BLOCKED` for review). Name agents in
+   `dispatch` and `escalation` exactly as the run records' `agent:` field
+   does (roster names, with any suffix), and list the escalation in the
+   escalated-to session's `escalations` field
+   (`builder -> builder-strong: <trigger>`). `run` refuses a session with no
+   `dispatch` record, an agent that differs from the dispatch, a verdict
+   that does not fit, a malformed `escalations` field, or a missing
+   `AGENT-KIT-RUN` field. `missing` (step 8) checks that every dispatched
+   session has its run record, that the last review approved the final
+   implement turn, and that each escalation's trigger is shown by the
+   records before it ([state](references/state.md#missing)).
 5. If the report is missing or incomplete, follow `delegate`
    [step 6](../delegate/SKILL.md#6-collect-the-report) (one continuation on
    the same child, only after
@@ -276,8 +296,12 @@ Record every check in every worker report (and any check you run, such as
 ```sh
 python3 "<kit>/scripts/task_state.py" check --repo <owner>/<repo> \
   --task <task> --phase implement --command '<command>' --exit <n> \
-  [--timeout <s>] [--agent <role>] [--head <sha>]
+  [--timeout <s>] [--agent <role>] --head <snapshot>
 ```
+
+For an implement turn, `--head` is the snapshot of the worktree after that
+turn (take it per step 4.1 as soon as the report is collected), so failed
+checks from different fix turns stay distinguishable.
 
 A check reported as `deferred: <reason>` is recorded with
 `--deferred '<reason>'` instead of `--exit`; it is not a pass. A nonzero
@@ -323,9 +347,11 @@ still missing, stop and ask.
    the acceptance bar (criteria plus correctness, security or data-loss
    defects reachable in normal use), the draft commit message and PR body
    for the privacy scan, and the required report. The review is read-only.
-5. Dispatch the critic (`purpose: review`), wait, collect, record the run
-   (`run --phase review`) and any checks it reports
-   (`check --phase review --agent <critic agent>`). Check the run record
+5. Dispatch the critic (`purpose: review`; `dispatch --phase review` right
+   after the create), wait, collect, and record its run with the report's
+   verdict (`run --verdict APPROVE|REQUEST_CHANGES|BLOCKED`) and any checks
+   it reports (`check --phase review --agent <critic agent>`), all before
+   acting on the verdict. Check the run record
    against the roster; report any mismatch first.
 6. Act on the `FACTORY-REPORT` verdict:
    - `APPROVE`: go to step 6 (validation). Carry non-blocking notes into
@@ -368,9 +394,10 @@ For each fix turn (check failure or blocking findings):
    or dispatch `builder-strong` in a new session on escalation; wait and
    collect per `delegate`
    ([Wait for the turn](../delegate/SKILL.md#wait-for-the-turn),
-   [step 6](../delegate/SKILL.md#6-collect-the-report)). Record each check
-   and the session's run record (updated when the session is the same);
-   record the escalation.
+   [step 6](../delegate/SKILL.md#6-collect-the-report)). Record the
+   escalation before the new session's create, `dispatch` the new session,
+   and after the turn record each check and the session's run record
+   (updated when the session is the same).
 3. Re-snapshot, rerun the manifest check in the worker, then review again
    in a new review worktree at the new snapshot (delta review from cycle
    2). Record checks before relying on them.
@@ -427,8 +454,9 @@ grants, and reports with `role: validate` and `DONE` or `BLOCKED`.
    2.3; the change may have edited the copies under validation),
    `validation_host` (or "none"), the scope of the user's grant read
    through `AGENTS.md`: which host and which actions it may activate, and
-   that it makes no repo edits, commits, pushes or PRs. Dispatch, wait,
-   collect, and record the run (`run --phase validate`) and its
+   that it makes no repo edits, commits, pushes or PRs. Dispatch
+   (`dispatch --phase validate` right after the create), wait, collect,
+   and record the run (`run --verdict DONE|BLOCKED`) and its
    checks/evidence (`check --phase validate`).
 4. Act on `verdict: BLOCKED` by its cause, as for any worker:
    - **A mistake in the packet** (wrong worktree, SHA or path, a missing

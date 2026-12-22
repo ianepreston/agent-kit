@@ -7,7 +7,7 @@ State lives outside the target repo and its worktree, under
   events.jsonl   append-only events, one JSON object per line
   issue.md       frozen issue text and design-changing comments
 
-Commands: init, base, freeze-issue, inputs, procedure, check, run,
+Commands: init, base, freeze-issue, inputs, procedure, check, dispatch, run,
 escalation, head, publish, show, missing. See
 skills/issue-pipeline/references/state.md.
 """
@@ -49,6 +49,14 @@ RUN_KEYS = (
 )
 PHASES = ("implement", "review", "validate", "publish")
 RUN_PHASES = ("implement", "review", "validate")
+# FACTORY-REPORT verdicts per role (skills/delegate/references/report.md).
+VERDICTS = {
+    "implement": ("DONE", "BLOCKED"),
+    "review": ("APPROVE", "REQUEST_CHANGES", "BLOCKED"),
+    "validate": ("DONE", "BLOCKED"),
+}
+SESSION_RE = re.compile(r"^\S+$")
+REPO_HEAD_RE = re.compile(r"\bhead (\S+)\s*$")
 ESCALATION_ENTRY_RE = re.compile(r"^(\S+)\s*->\s*(\S+)\s*:\s*(\S+)$")
 ESCALATION_TRIGGERS = (
     "check-failing",
@@ -128,6 +136,7 @@ def replay(events, repo, task):
         "inputs": None,
         "procedures": {},
         "checks": [],
+        "dispatches": [],
         "runs": [],
         "escalations": [],
         "head": None,
@@ -154,7 +163,7 @@ def replay(events, repo, task):
                 "repo_commit": event["repo_commit"],
             }
         elif kind == "check":
-            item = {"at": event["at"]}
+            item = {"seq": seq, "at": event["at"]}
             for key in (
                 "command",
                 "exit",
@@ -167,12 +176,31 @@ def replay(events, repo, task):
                 if key in event:
                     item[key] = event[key]
             summary["checks"].append(item)
+        elif kind == "dispatch":
+            if not any(
+                item["session"] == event["session"] for item in summary["dispatches"]
+            ):
+                summary["dispatches"].append(
+                    {
+                        "seq": seq,
+                        "at": event["at"],
+                        "session": event["session"],
+                        "agent": event["agent"],
+                        "phase": event["phase"],
+                        "title": event["title"],
+                    }
+                )
         elif kind == "run":
             fields = {key: event["fields"].get(key) for key in RUN_KEYS}
-            fields["phase"] = event.get("phase")
+            session = session_id(fields.get("session"))
+            dispatch = next(
+                (d for d in summary["dispatches"] if d["session"] == session), None
+            )
+            fields["phase"] = dispatch["phase"] if dispatch else event.get("phase")
+            fields["verdict"] = event.get("verdict")
             fields["recorded_at"] = event["at"]
             fields["first_seq"] = seq
-            session = session_id(fields.get("session"))
+            fields["last_seq"] = seq
             for index, earlier in enumerate(summary["runs"]):
                 if session and session_id(earlier.get("session")) == session:
                     fields["updates"] = earlier.get("updates", 0) + 1
@@ -349,6 +377,7 @@ def missing_fields(directory, summary):
             missing.append(f"check {index} command and exit status")
 
     runs = summary["runs"]
+    dispatches = summary["dispatches"]
     if not runs:
         missing.append("worker run record with resolved harness, model and effort")
     run_escalations = []
@@ -360,6 +389,8 @@ def missing_fields(directory, summary):
             missing.append(f"run {index} resolved harness, model and effort")
         if run.get("phase") not in RUN_PHASES:
             missing.append(f"run {index} phase (implement, review or validate)")
+        elif run.get("verdict") not in VERDICTS[run["phase"]]:
+            missing.append(f"run {index} verdict from the worker's FACTORY-REPORT")
         entries = parse_escalations(run.get("escalations"))
         if entries is None:
             missing.append(
@@ -369,43 +400,127 @@ def missing_fields(directory, summary):
             entries = []
         run_escalations.append(entries)
 
-    # Every phase the task went through has the run record of a worker session.
-    phases_run = {run.get("phase") for run in runs}
+    # Every dispatched session has a run record, and every run record belongs
+    # to a dispatched session (matched by conversation id).
+    run_by_session = {session_id(run.get("session")): run for run in runs}
+    dispatched = {item["session"]: item for item in dispatches}
+    for item in dispatches:
+        if item["session"] not in run_by_session:
+            missing.append(
+                f"run record for dispatched {item['phase']} session "
+                f"{item['session']} ({item['agent']})"
+            )
+    for index, run in enumerate(runs, 1):
+        if session_id(run.get("session")) not in dispatched:
+            missing.append(f"run {index} has no dispatch record for its session")
+
+    def verdict_of(item):
+        run = run_by_session.get(item["session"])
+        return run.get("verdict") if run else None
+
+    reviews = [item for item in dispatches if item["phase"] == "review"]
+
+    # Every phase the task went through has its sessions.
+    phases_dispatched = {item["phase"] for item in dispatches}
     for phase, label in (("implement", "implementer"), ("review", "critic")):
-        if phase not in phases_run:
-            missing.append(f"{label} ({phase}) run record")
+        if phase not in phases_dispatched:
+            missing.append(f"{label} ({phase}) session with a run record")
     validated = any(check.get("phase") == "validate" for check in summary["checks"])
-    if validated and "validate" not in phases_run:
-        missing.append("validate run record (validate checks are recorded)")
-    if "validate" in phases_run and not validated:
-        missing.append("validate check (a validate run is recorded)")
+    if validated and "validate" not in phases_dispatched:
+        missing.append("validate session (validate checks are recorded)")
+    if "validate" in phases_dispatched and not validated:
+        missing.append("validate check (a validate session is recorded)")
+
+    # The final implement turn is followed by an approving review: the last
+    # review session is dispatched after the last implement run record and its
+    # verdict is APPROVE; at publication it reviewed the reviewed head.
+    implement_records = [
+        run["last_seq"] for run in runs if run.get("phase") == "implement"
+    ]
+    if implement_records and reviews:
+        last_review = reviews[-1]
+        if last_review["seq"] < max(implement_records):
+            missing.append(
+                "review session after the final implement run record"
+            )
+        elif verdict_of(last_review) != "APPROVE":
+            missing.append(
+                f"APPROVE verdict from the last review session "
+                f"{last_review['session']} (got {verdict_of(last_review)})"
+            )
+        publication = summary["publish"]
+        run = run_by_session.get(last_review["session"])
+        if publication and run and verdict_of(last_review) == "APPROVE":
+            match = REPO_HEAD_RE.search(run.get("repo") or "")
+            if not match or match.group(1).lower() != publication.get("reviewed_head"):
+                missing.append(
+                    "approving review run record's `repo:` head equals the "
+                    "publication's reviewed head"
+                )
 
     # Escalation events and the run records' `escalations` fields agree both
-    # ways, and each escalation's target ran an implement session after it.
+    # ways; each escalation's target has an implement session dispatched after
+    # it; and its trigger is shown by what was recorded before it.
     events_set = set()
     for index, escalation in enumerate(summary["escalations"], 1):
+        label = f"escalation {index} ({escalation['from']} -> {escalation['to']})"
         if not escalation.get("trigger"):
             missing.append(f"escalation {index} trigger")
         key = (escalation["from"], escalation["to"], escalation["trigger"])
         events_set.add(key)
-        target_runs = [
-            (run, entries)
+        target = [
+            item
+            for item in dispatches
+            if item["agent"] == escalation["to"] and item["phase"] == "implement"
+        ]
+        if not any(item["seq"] > escalation["seq"] for item in target):
+            missing.append(
+                f"{label}: no implement session for {escalation['to']} "
+                "dispatched after it"
+            )
+        if not any(
+            key in entries
             for run, entries in zip(runs, run_escalations)
             if agent_name(run.get("agent")) == escalation["to"]
-        ]
-        if not any(
-            run.get("phase") == "implement" and run["first_seq"] > escalation["seq"]
-            for run, _ in target_runs
         ):
-            missing.append(
-                f"escalation {index} ({escalation['from']} -> {escalation['to']}): "
-                f"no implement run record for {escalation['to']} after it"
-            )
-        if not any(key in entries for _, entries in target_runs):
             missing.append(
                 f"escalation {index} ({escalation['from']} -> {escalation['to']}: "
                 f"{escalation['trigger']}) is not in a {escalation['to']} "
                 "run record's escalations field"
+            )
+        before = escalation["seq"]
+        blocking_reviews = [
+            item
+            for item in reviews
+            if item["seq"] < before and verdict_of(item) == "REQUEST_CHANGES"
+        ]
+        failed_heads = {
+            check.get("head")
+            for check in summary["checks"]
+            if check["seq"] < before
+            and check.get("phase") in (None, "implement")
+            and isinstance(check.get("exit"), int)
+            and check["exit"] != 0
+        }
+        trigger = escalation["trigger"]
+        if trigger == "blocking-finding" and not blocking_reviews:
+            missing.append(
+                f"{label}: blocking-finding needs a review session dispatched "
+                "before it with verdict REQUEST_CHANGES"
+            )
+        elif trigger == "check-failing" and not failed_heads:
+            missing.append(
+                f"{label}: check-failing needs a failed implement check "
+                "recorded before it"
+            )
+        elif (
+            trigger == "second-fix-cycle"
+            and len(blocking_reviews) + len(failed_heads) < 2
+        ):
+            missing.append(
+                f"{label}: second-fix-cycle needs two fix-cycle triggers "
+                "before it (REQUEST_CHANGES review sessions, or failed "
+                "implement checks at distinct --head values)"
             )
     for index, entries in enumerate(run_escalations, 1):
         for entry in entries:
@@ -616,9 +731,36 @@ def cmd_check(args):
     return 0
 
 
+def cmd_dispatch(args):
+    directory = task_dir(args.root, args.repo, args.task)
+    events = read_events(directory)
+    for value, label in ((args.session, "--session"), (args.agent, "--agent")):
+        if not SESSION_RE.fullmatch(value):
+            raise StateError(f"{label} must be one word, got {value!r}")
+    if not args.title.strip():
+        raise StateError("--title must not be empty")
+    record = {
+        "event": "dispatch",
+        "session": args.session,
+        "agent": args.agent,
+        "phase": args.phase,
+        "title": args.title,
+    }
+    for event in events:
+        if event["event"] == "dispatch" and event["session"] == args.session:
+            if all(event.get(key) == record[key] for key in record):
+                return 0
+            raise StateError(
+                f"session {args.session} is already dispatched as "
+                f"{event['agent']} {event['phase']} {event['title']!r}"
+            )
+    append_event(directory, record)
+    return 0
+
+
 def cmd_run(args):
     directory = task_dir(args.root, args.repo, args.task)
-    read_events(directory)
+    events = read_events(directory)
     if bool(args.input) == bool(args.field):
         raise StateError("give exactly one of --input or --field")
     if args.input:
@@ -634,7 +776,40 @@ def cmd_run(args):
             "run record `escalations` must be `none` or "
             "`<from> -> <to>: <trigger>; ...`"
         )
-    append_event(directory, {"event": "run", "phase": args.phase, "fields": fields})
+    session = session_id(fields["session"])
+    dispatch = next(
+        (
+            event
+            for event in events
+            if event["event"] == "dispatch" and event["session"] == session
+        ),
+        None,
+    )
+    if dispatch is None:
+        raise StateError(
+            f"session {session} has no dispatch record; run `dispatch` right "
+            "after sys_session_create"
+        )
+    if agent_name(fields["agent"]) != dispatch["agent"]:
+        raise StateError(
+            f"run record agent {agent_name(fields['agent'])!r} does not match "
+            f"the dispatched agent {dispatch['agent']!r}"
+        )
+    allowed = VERDICTS[dispatch["phase"]]
+    if args.verdict not in allowed:
+        raise StateError(
+            f"--verdict for a {dispatch['phase']} session must be one of "
+            + ", ".join(allowed)
+        )
+    append_event(
+        directory,
+        {
+            "event": "run",
+            "phase": dispatch["phase"],
+            "verdict": args.verdict,
+            "fields": fields,
+        },
+    )
     return 0
 
 
@@ -782,14 +957,20 @@ def build_parser():
     p.add_argument("--head")
     p.set_defaults(handler=cmd_check)
 
+    p = task_parser(sub, "dispatch", "record a worker session right after creating it")
+    p.add_argument("--session", required=True, help="the conversation id")
+    p.add_argument("--agent", required=True, help="roster agent name, with any suffix")
+    p.add_argument("--phase", required=True, choices=RUN_PHASES)
+    p.add_argument("--title", required=True)
+    p.set_defaults(handler=cmd_dispatch)
+
     p = task_parser(sub, "run", "record one worker session's AGENT-KIT-RUN block")
     p.add_argument("--input", help="file with an AGENT-KIT-RUN block, or - for stdin")
     p.add_argument("--field", action="append", default=[], help="KEY=VALUE run field")
     p.add_argument(
-        "--phase",
+        "--verdict",
         required=True,
-        choices=RUN_PHASES,
-        help="the phase the worker session ran",
+        help="the verdict of the session's latest FACTORY-REPORT",
     )
     p.set_defaults(handler=cmd_run)
 

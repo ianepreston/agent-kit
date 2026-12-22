@@ -117,13 +117,31 @@ Records one check command with its real exit status, or with
 (a check not run; it is not a pass). Record every check a worker reports in
 its `FACTORY-REPORT` and every check the conductor runs (for example
 `git diff --check` at publish). A timeout (124) is a failed check; record
-it.
+it. Give each implement turn's checks `--head <snapshot of that turn>`:
+`missing` counts failed implement checks once per distinct `--head` when
+it looks for a `second-fix-cycle` (checks without `--head` count as one).
 
+### `dispatch`
+
+```sh
+task_state.py dispatch --repo <owner>/<repo> --task <task> \
+  --session <conversation_id> --agent <roster agent name> \
+  --phase implement|review|validate --title <title>
+```
+
+Records one worker session. Run it right after `sys_session_create`
+returns, before the first `sys_session_send`, with the returned
+`conversation_id`, the roster agent name (with any suffix, as the run
+record's `agent:` field will give it), the phase the session is for and its
+title. Running it again for the same conversation id with the same values
+is a no-op; different values are refused. Every dispatched session must
+get a run record, and `run` refuses a record for a session that was not
+dispatched; this is how `missing` knows every session the task had.
 ### `run`
 
 ```sh
 task_state.py run --repo <owner>/<repo> --task <task> \
-  --phase implement|review|validate --input - <<'EOF'
+  --verdict <FACTORY-REPORT verdict> --input - <<'EOF'
 AGENT-KIT-RUN
 ...
 END-AGENT-KIT-RUN
@@ -131,16 +149,22 @@ EOF
 ```
 
 (`--field KEY=VALUE`, repeated for every field, is the alternative.)
-`--phase` is required: the phase the session ran (`implement` for an
-implementer or fix session, `review` for a critic, `validate` for the
-validate session).
+The session (the conversation id, the first word of `session:`) must have a
+`dispatch` record, the record's `agent:` name must match the dispatched
+agent, and the phase comes from the dispatch. `--verdict` is the `verdict:`
+of the session's latest `FACTORY-REPORT`, checked against
+[the report contract](../../delegate/references/report.md#factory-report):
+`APPROVE`, `REQUEST_CHANGES` or `BLOCKED` for a review session; `DONE` or
+`BLOCKED` for an implement or validate session.
 
 Parses the last `AGENT-KIT-RUN` block (fields from
 [the run record](../../delegate/references/report.md#run-record)) and
 appends it. There is one run record per worker **session**, as `delegate`
 defines it: record it after the session's first collected report, and
-record it again when a later turn of the same session changes it (a
-correction, a continuation, new usage). `show` keys runs by the session's
+record it again after every later turn of the same session (a correction,
+a continuation, a fix turn: its usage and verdict change). The latest record
+of an implement session marks the final implement turn, so record it before
+the next review is dispatched. `show` keys runs by the session's
 conversation id (the first word of `session`) and keeps the latest record
 for each, with `updates` counting the replaced ones; `events.jsonl` keeps
 every version. An escalation starts a new session, so it gets its own
@@ -164,7 +188,9 @@ Records one escalation with its trigger. Record it before the dispatch it
 causes. Record every move from `builder` to `builder-strong` and the
 trigger that caused it. `--from` and `--to` are the agent names exactly as
 the run records' `agent:` field gives them (the roster names, with any
-suffix), so `missing` can match the escalation to the sessions.
+suffix), so `missing` can match the escalation to the sessions. Each
+trigger except `hard-at-intake` needs evidence recorded before the
+escalation (see `missing`).
 
 ### `head`
 
@@ -226,16 +252,29 @@ stderr and no JSON. It checks:
 - at least one check with a command and exit status, and every check has an
   exit status or a deferral reason;
 - every run record has all `AGENT-KIT-RUN` fields, `resolved` harness,
-  model and effort, a phase, and a parseable `escalations` field;
-- a run record for every phase the task went through: at least one
-  `implement` session and one `review` (critic) session; a `validate`
-  session whenever a `validate` check is recorded, and a `validate` check
-  whenever a `validate` session is recorded;
-- escalations agree both ways: every escalation event has a trigger, its
-  `--to` agent has an `implement` run record first recorded after the
-  escalation, and that agent's run record lists it in `escalations`; and
-  every escalation a run record lists has a matching escalation event (same
-  from, to and trigger);
+  model and effort, a phase, a verdict valid for that phase, and a
+  parseable `escalations` field;
+- sessions: every dispatched session has a run record and every run record
+  belongs to a dispatched session (matched by conversation id); at least
+  one `implement` and one `review` session; a `validate` session whenever a
+  `validate` check is recorded, and a `validate` check whenever a
+  `validate` session is recorded;
+- review after the last change: the last review session is dispatched
+  after the latest implement run record, its verdict is `APPROVE`, and at
+  publication its run record's `repo:` head is the publication's reviewed
+  head;
+- escalations agree both ways: every escalation event has a trigger, an
+  `implement` session of its `--to` agent is dispatched after it, and that
+  agent's run record lists it in `escalations`; every escalation a run
+  record lists has a matching escalation event (same from, to and trigger);
+- each escalation's trigger is shown by what was recorded before it:
+  - `blocking-finding`: a review session dispatched before it whose
+    verdict is `REQUEST_CHANGES`;
+  - `check-failing`: a failed (nonzero exit) implement check;
+  - `second-fix-cycle`: at least two fix-cycle triggers, counting each
+    `REQUEST_CHANGES` review session and each distinct `--head` among
+    failed implement checks;
+  - `hard-at-intake`: none needed (the user said so at intake);
 - final head SHA and tree;
 - publication PR URL, published head/tree, reviewed head/tree, tree match
   true, and a reviewed tree equal to the final head tree.

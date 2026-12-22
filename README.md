@@ -48,10 +48,12 @@ Design and order of work: ianepreston/nixos#1491.
   any target repo.
 - `scripts/task_state.py`: records issue-pipeline task state (base SHA,
   frozen issue text and sha256, procedures, checks with exit statuses,
-  worker run records, escalations, final head/tree, publication and tree
-  match) in an append-only log under
-  `state/tasks/<owner>/<repo>/<task>/`, with `show` and `missing`
-  subcommands. `scripts/task_state_test.py` tests it.
+  every dispatched worker session and its run record and verdict,
+  escalations, final head/tree, publication and tree match) in an
+  append-only log under `state/tasks/<owner>/<repo>/<task>/`, with `show`
+  and `missing` subcommands (`missing` also checks that every session has
+  its run record, the last review approved the final change, and each
+  escalation's trigger is on record). `scripts/task_state_test.py` tests it.
 - `scripts/harness_ready.py`, `scripts/agent_ids.py`: read this host's
   `configured_harnesses` and the installed agents' ids from the server (run
   by `install` with the omnigent CLI's Python, through private helpers:

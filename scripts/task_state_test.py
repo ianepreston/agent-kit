@@ -14,6 +14,8 @@ SNAP = "b" * 40
 TREE = "c" * 40
 OTHER_TREE = "d" * 40
 FINAL = "e" * 40
+S1 = "1" * 40
+S2 = "2" * 40
 RUN_BLOCK = """```text
 AGENT-KIT-RUN
 task: implement issue 1
@@ -68,6 +70,8 @@ class TaskStateTests(unittest.TestCase):
             )
         return process
 
+    # -- helpers ------------------------------------------------------------
+
     def init_task(self):
         self.run_cli("init", "--base-branch", "main", "--base-sha", BASE)
 
@@ -83,16 +87,7 @@ class TaskStateTests(unittest.TestCase):
             stdin="Issue title\n\nIssue body\n\nComment cmt_1\n",
         )
 
-    def record_session(self, phase, session, agent, escalations="none"):
-        block = (
-            RUN_BLOCK.replace("session: conv_1 ", f"session: {session} ")
-            .replace("agent: builder id", f"agent: {agent} id")
-            .replace("escalations: none", f"escalations: {escalations}")
-        )
-        self.run_cli("run", "--phase", phase, "--input", "-", stdin=block)
-
-    def record_full_task(self, validate=True):
-        """Everything a published task with one escalation must record."""
+    def prelude(self):
         self.init_task()
         self.freeze_task()
         for phase in ("implement", "review", "validate", "publish"):
@@ -105,111 +100,60 @@ class TaskStateTests(unittest.TestCase):
                 "--repo-commit",
                 BASE,
             )
-        self.run_cli(
-            "check", "--phase", "implement", "--command", "cargo test", "--exit", "0"
-        )
-        self.record_run()
-        self.record_session("review", "conv_2", "critic")
-        self.run_cli(
-            "escalation",
-            "--from",
-            "builder",
-            "--to",
-            "builder-strong",
-            "--trigger",
-            "blocking-finding",
-        )
-        self.record_session(
-            "implement",
-            "conv_3",
-            "builder-strong",
-            "builder -> builder-strong: blocking-finding",
-        )
-        self.record_session("review", "conv_4", "critic-alt")
-        if validate:
-            self.run_cli(
-                "check",
-                "--phase",
-                "validate",
-                "--command",
-                "deploy dev-1",
-                "--exit",
-                "0",
-            )
-            self.record_session("validate", "conv_5", "builder")
-        self.run_cli("head", "--sha", FINAL, "--tree", TREE)
-        self.run_cli(
-            "publish",
-            "--pr",
-            "https://example.invalid/pull/2",
-            "--published-head",
-            FINAL,
-            "--published-tree",
-            TREE,
-            "--reviewed-head",
-            SNAP,
-            "--reviewed-tree",
-            TREE,
+
+    @staticmethod
+    def block(session, agent, escalations="none", head="none", corrections="none"):
+        return (
+            RUN_BLOCK.replace("session: conv_1 ", f"session: {session} ")
+            .replace("agent: builder id", f"agent: {agent} id")
+            .replace("escalations: none", f"escalations: {escalations}")
+            .replace("head none", f"head {head}")
+            .replace("corrections: none", f"corrections: {corrections}")
         )
 
-    def missing_list(self, expect=1):
-        return json.loads(self.run_cli("missing", expect=expect).stdout)["missing"]
-
-    def record_run(self):
-        self.run_cli("run", "--phase", "implement", "--input", "-", stdin=RUN_BLOCK)
-
-    def test_full_flow_and_missing(self):
-        self.init_task()
-        self.freeze_task()
-        for phase, path in (
-            ("implement", "skills/implement/SKILL.md"),
-            ("review", "skills/review/SKILL.md"),
-            ("validate", "skills/validate/SKILL.md"),
-            ("publish", "skills/publish/SKILL.md"),
-        ):
-            self.run_cli(
-                "procedure",
-                "--phase",
-                phase,
-                "--path",
-                path,
-                "--repo-commit",
-                BASE,
-            )
-        self.run_cli(
-            "check",
-            "--phase",
-            "implement",
-            "--command",
-            "cargo test",
-            "--exit",
-            "0",
-            "--timeout",
-            "1800",
+    def dispatch(self, session, agent, phase, expect=0):
+        return self.run_cli(
+            "dispatch",
+            "--session",
+            session,
             "--agent",
-            "builder",
-            "--head",
-            SNAP,
+            agent,
+            "--phase",
+            phase,
+            "--title",
+            f"{phase}-{session}",
+            expect=expect,
         )
-        self.record_run()
+
+    def record(self, session, agent, verdict, expect=0, **block):
+        return self.run_cli(
+            "run",
+            "--verdict",
+            verdict,
+            "--input",
+            "-",
+            stdin=self.block(session, agent, **block),
+            expect=expect,
+        )
+
+    def session(self, phase, session, agent, verdict, **block):
+        self.dispatch(session, agent, phase)
+        self.record(session, agent, verdict, **block)
+
+    def check(self, phase, exit_status, head=None, command="cargo test"):
+        args = ["--phase", phase, "--command", command, "--exit", str(exit_status)]
+        if head:
+            args += ["--head", head]
+        self.run_cli("check", *args)
+
+    def escalate(self, trigger, source="builder", target="builder-strong"):
         self.run_cli(
-            "escalation",
-            "--from",
-            "builder",
-            "--to",
-            "builder-strong",
-            "--trigger",
-            "blocking-finding",
+            "escalation", "--from", source, "--to", target, "--trigger", trigger
         )
-        self.record_session(
-            "implement",
-            "conv_2",
-            "builder-strong",
-            "builder -> builder-strong: blocking-finding",
-        )
-        self.record_session("review", "conv_3", "critic-alt")
+
+    def finish(self, reviewed_head=SNAP):
         self.run_cli("head", "--sha", FINAL, "--tree", TREE)
-        publish = self.run_cli(
+        return self.run_cli(
             "publish",
             "--pr",
             "https://example.invalid/pull/2",
@@ -218,67 +162,455 @@ class TaskStateTests(unittest.TestCase):
             "--published-tree",
             TREE,
             "--reviewed-head",
-            SNAP,
+            reviewed_head,
             "--reviewed-tree",
             TREE,
         )
-        self.assertTrue(json.loads(publish.stdout)["tree_match"])
 
+    def full_task(self, validate=True):
+        """Every session of a task with one fix cycle and one escalation."""
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.check("implement", 0, head=S1)
+        self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S1)
+        self.escalate("blocking-finding")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: blocking-finding",
+        )
+        self.check("implement", 0, head=SNAP)
+        self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
+        if validate:
+            self.check("validate", 0, command="deploy dev-1")
+            self.session("validate", "conv_5", "builder", "DONE", head=SNAP)
+        self.finish()
+
+    def report(self, expect=None):
+        process = self.run_cli("missing", expect=expect)
+        return json.loads(process.stdout)
+
+    def missing_text(self):
+        result = self.report(expect=1)
+        self.assertFalse(result["complete"])
+        return "\n".join(result["missing"])
+
+    def assert_complete(self):
+        result = self.report()
+        self.assertTrue(result["complete"], result)
+        self.assertEqual(result["missing"], [])
+
+    # -- the complete flow ----------------------------------------------------
+
+    def test_full_task_with_every_session_is_complete(self):
+        self.full_task()
+        self.assert_complete()
         shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(
+            [(run["phase"], run["verdict"]) for run in shown["runs"]],
+            [
+                ("implement", "DONE"),
+                ("review", "REQUEST_CHANGES"),
+                ("implement", "DONE"),
+                ("review", "APPROVE"),
+                ("validate", "DONE"),
+            ],
+        )
+        self.assertEqual(len(shown["dispatches"]), 5)
         self.assertEqual(shown["base"], {"branch": "main", "sha": BASE})
         self.assertEqual(shown["issue"]["comments"], ["cmt_1"])
         self.assertEqual(
             shown["issue"]["sha256"],
-            hashlib.sha256(
-                b"Issue title\n\nIssue body\n\nComment cmt_1\n"
-            ).hexdigest(),
+            hashlib.sha256(b"Issue title\n\nIssue body\n\nComment cmt_1\n").hexdigest(),
         )
         self.assertEqual(shown["procedures"]["publish"]["repo_commit"], BASE)
-        self.assertEqual(shown["checks"][0]["command"], "cargo test")
-        self.assertEqual(shown["checks"][0]["exit"], 0)
-        self.assertEqual(shown["checks"][0]["timeout"], 1800)
-        self.assertEqual(shown["runs"][0]["resolved"], "opencode-native opencode-go/deepseek effort high")
         self.assertEqual(shown["escalations"][0]["trigger"], "blocking-finding")
         self.assertEqual(shown["head"], {"sha": FINAL, "tree": TREE})
         self.assertTrue(shown["publish"]["tree_match"])
 
-        missing = json.loads(self.run_cli("missing").stdout)
-        self.assertTrue(missing["complete"], missing)
-        self.assertTrue(missing["reached_pr"])
-        self.assertEqual(missing["missing"], [])
+    def test_full_task_without_validation_is_complete(self):
+        self.full_task(validate=False)
+        self.assert_complete()
 
     def test_missing_on_partial_task(self):
         self.init_task()
-        result = json.loads(self.run_cli("missing", expect=1).stdout)
-        self.assertFalse(result["complete"])
+        result = self.report(expect=1)
         self.assertFalse(result["reached_pr"])
         joined = "\n".join(result["missing"])
-        self.assertIn("frozen issue", joined)
-        self.assertIn("check command", joined)
-        self.assertIn("worker run record", joined)
-        self.assertIn("final head", joined)
-        self.assertIn("publication", joined)
+        for needle in (
+            "frozen issue",
+            "check command",
+            "worker run record",
+            "implementer (implement) session",
+            "critic (review) session",
+            "final head",
+            "publication",
+        ):
+            self.assertIn(needle, joined)
 
-    def test_freeze_idempotent_and_immutable(self):
+    # -- dispatch and run records ---------------------------------------------
+
+    def test_critics_exact_sequence_is_incomplete(self):
+        """builder, blocking-finding escalation, builder-strong, one critic."""
+        self.prelude()
+        self.check("implement", 0)
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.escalate("blocking-finding")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: blocking-finding",
+        )
+        self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
+        self.finish()
+        self.assertIn(
+            "blocking-finding needs a review session dispatched before it "
+            "with verdict REQUEST_CHANGES",
+            self.missing_text(),
+        )
+
+    def test_dispatched_session_without_run_record_is_missing(self):
+        self.full_task()
+        self.dispatch("conv_6", "critic-alt", "review")
+        self.assertIn(
+            "run record for dispatched review session conv_6 (critic-alt)",
+            self.missing_text(),
+        )
+
+    def test_dispatched_validate_session_needs_its_run(self):
+        self.full_task(validate=False)
+        self.check("validate", 0, command="deploy dev-1")
+        self.dispatch("conv_5", "builder", "validate")
+        self.assertIn("run record for dispatched validate session conv_5", self.missing_text())
+
+    def test_run_record_needs_a_dispatch_and_matching_agent(self):
         self.init_task()
-        self.freeze_task()
-        self.freeze_task()
-        shown = json.loads(self.run_cli("show").stdout)
-        self.assertEqual(shown["events"].count("issue"), 1)
+        process = self.record("conv_9", "builder", "DONE", expect=2)
+        self.assertIn("no dispatch record", process.stderr)
+        self.dispatch("conv_9", "builder", "implement")
+        process = self.record("conv_9", "builder-strong", "DONE", expect=2)
+        self.assertIn("does not match the dispatched agent", process.stderr)
+        self.record("conv_9", "builder", "DONE")
+
+    def test_verdict_must_fit_the_phase(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        self.dispatch("conv_2", "critic", "review")
+        self.record("conv_1", "builder", "APPROVE", expect=2)
+        self.record("conv_2", "critic", "DONE", expect=2)
+        self.record("conv_2", "critic", "approve", expect=2)
+        self.run_cli("run", "--input", "-", stdin=self.block("conv_2", "critic"), expect=2)
+        self.record("conv_1", "builder", "BLOCKED")
+        self.record("conv_2", "critic", "BLOCKED")
+
+    def test_dispatch_is_idempotent_per_session(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        self.dispatch("conv_1", "builder", "implement")
+        self.dispatch("conv_1", "builder", "review", expect=2)
+        self.dispatch("conv_1", "critic", "implement", expect=2)
+        self.dispatch("conv 1", "builder", "implement", expect=2)
         self.run_cli(
-            "freeze-issue",
-            "--input",
-            "-",
-            stdin="different text",
-            expect=2,
+            "dispatch", "--session", "conv_2", "--agent", "builder", "--phase",
+            "publish", "--title", "x", expect=2,
         )
         shown = json.loads(self.run_cli("show").stdout)
-        self.assertEqual(shown["events"].count("issue"), 1)
+        self.assertEqual(shown["events"].count("dispatch"), 1)
+
+    def test_missing_requires_implementer_and_critic_sessions(self):
+        self.init_task()
+        self.session("implement", "conv_1", "builder", "DONE")
+        joined = self.missing_text()
+        self.assertIn("critic (review) session", joined)
+        self.assertNotIn("implementer (implement) session", joined)
+
+    # -- ordering and verdicts --------------------------------------------------
+
+    def test_last_review_must_approve(self):
+        self.prelude()
+        self.check("implement", 0)
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.session("review", "conv_2", "critic", "APPROVE", head=SNAP)
+        self.session("review", "conv_3", "critic", "REQUEST_CHANGES", head=SNAP)
+        self.finish()
+        self.assertIn("APPROVE verdict from the last review session conv_3", self.missing_text())
+
+    def test_blocked_review_corrected_to_approve_counts(self):
+        self.prelude()
+        self.check("implement", 0)
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.session("review", "conv_2", "critic", "BLOCKED", head=SNAP)
+        self.assertIn("APPROVE verdict", self.missing_text())
+        self.record(
+            "conv_2", "critic", "APPROVE", head=SNAP, corrections="1: wrong head SHA"
+        )
+        self.finish()
+        self.assert_complete()
+
+    def test_implement_turn_after_the_approval_needs_a_new_review(self):
+        self.prelude()
+        self.check("implement", 0)
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.session("review", "conv_2", "critic", "APPROVE", head=SNAP)
+        self.record("conv_1", "builder", "DONE", corrections="1: late fix")
+        self.finish()
+        self.assertIn("review session after the final implement run record", self.missing_text())
+
+    def test_approving_review_must_cover_the_reviewed_head(self):
+        self.prelude()
+        self.check("implement", 0)
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.session("review", "conv_2", "critic", "APPROVE", head=S1)
+        self.finish(reviewed_head=SNAP)
+        self.assertIn(
+            "approving review run record's `repo:` head equals the publication's "
+            "reviewed head",
+            self.missing_text(),
+        )
+
+    def test_check_failing_needs_a_failed_check_before_it(self):
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.check("implement", 0)
+        self.escalate("check-failing")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: check-failing",
+        )
+        self.check("implement", 1)
+        self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
+        self.finish()
+        self.assertIn(
+            "check-failing needs a failed implement check recorded before it",
+            self.missing_text(),
+        )
+
+    def test_check_failing_with_a_failed_check_is_complete(self):
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.check("implement", 124)
+        self.escalate("check-failing")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: check-failing",
+        )
+        self.check("implement", 0)
+        self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
+        self.finish()
+        self.assert_complete()
+
+    def second_fix_cycle_task(self, before):
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        before()
+        self.escalate("second-fix-cycle")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: second-fix-cycle",
+        )
+        self.check("implement", 0)
+        self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
+        self.finish()
+
+    def test_second_fix_cycle_needs_two_triggers(self):
+        self.second_fix_cycle_task(
+            lambda: self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S1)
+        )
+        self.assertIn("second-fix-cycle needs two fix-cycle triggers", self.missing_text())
+
+    def test_second_fix_cycle_failed_checks_at_one_head_count_once(self):
+        def before():
+            self.check("implement", 1, head=S1)
+            self.check("implement", 1, head=S1, command="cargo clippy")
+        self.second_fix_cycle_task(before)
+        self.assertIn("second-fix-cycle needs two fix-cycle triggers", self.missing_text())
+
+    def test_second_fix_cycle_with_two_triggers_is_complete(self):
+        def before():
+            self.check("implement", 1, head=S1)
+            self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S2)
+        self.second_fix_cycle_task(before)
+        self.assert_complete()
+
+    def test_second_fix_cycle_with_failed_checks_at_two_heads_is_complete(self):
+        def before():
+            self.check("implement", 1, head=S1)
+            self.check("implement", 2, head=S2)
+        self.second_fix_cycle_task(before)
+        self.assert_complete()
+
+    def test_hard_at_intake_needs_no_earlier_evidence(self):
+        self.prelude()
+        self.escalate("hard-at-intake")
+        self.session(
+            "implement",
+            "conv_1",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: hard-at-intake",
+        )
+        self.check("implement", 0)
+        self.session("review", "conv_2", "critic-alt", "APPROVE", head=SNAP)
+        self.finish()
+        self.assert_complete()
+
+    # -- validation -------------------------------------------------------------
+
+    def test_validate_check_needs_a_validate_session(self):
+        self.full_task(validate=False)
+        self.check("validate", 0, command="deploy dev-1")
+        self.assertIn("validate session (validate checks are recorded)", self.missing_text())
+
+    def test_validate_session_needs_a_validate_check(self):
+        self.full_task(validate=False)
+        self.session("validate", "conv_5", "builder", "DONE", head=SNAP)
+        self.assertIn("validate check (a validate session is recorded)", self.missing_text())
+
+    # -- escalation records -----------------------------------------------------
+
+    def test_escalation_needs_a_target_session_listing_it(self):
+        self.prelude()
+        self.check("implement", 0)
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S1)
+        self.escalate("blocking-finding")
+        joined = self.missing_text()
+        self.assertIn("no implement session for builder-strong dispatched after it", joined)
+        self.assertIn("is not in a builder-strong run record's escalations", joined)
+
+    def test_target_dispatched_before_the_escalation_does_not_count(self):
+        self.prelude()
+        self.dispatch("conv_3", "builder-strong", "implement")
+        self.escalate("hard-at-intake")
+        self.record(
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: hard-at-intake",
+        )
+        self.assertIn(
+            "no implement session for builder-strong dispatched after it",
+            self.missing_text(),
+        )
+
+    def test_escalation_field_without_record_is_missing(self):
+        self.prelude()
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: hard-at-intake",
+        )
+        self.assertIn(
+            "lists escalation builder -> builder-strong: hard-at-intake "
+            "with no escalation record",
+            self.missing_text(),
+        )
+
+    def test_escalation_trigger_must_agree(self):
+        self.prelude()
+        self.escalate("hard-at-intake")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: blocking-finding",
+        )
+        joined = self.missing_text()
+        self.assertIn("with no escalation record", joined)
+        self.assertIn("is not in a builder-strong run record's escalations", joined)
+
+    def test_updated_run_record_supplies_the_escalation(self):
+        self.prelude()
+        self.escalate("hard-at-intake")
+        self.session("implement", "conv_3", "builder-strong", "DONE")
+        self.assertIn("escalations field", self.missing_text())
+        self.record(
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: hard-at-intake",
+        )
+        self.assertNotIn("escalation", self.missing_text())
+
+    # -- parsing and other commands ----------------------------------------------
+
+    def test_run_parsing_rejects_bad_blocks(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        missing_usage = RUN_BLOCK.replace(
+            "usage: opencode-go/deepseek=unpriced (10 tokens: 5 in, 5 out, 0 cache read)\n",
+            "",
+        )
+        unknown = RUN_BLOCK.replace("mismatch: none", "mismatch: none\nextra: value")
+        bad_resolved = RUN_BLOCK.replace(
+            "resolved: opencode-native opencode-go/deepseek effort high",
+            "resolved: opencode-native",
+        )
+        bad_escalations = RUN_BLOCK.replace(
+            "escalations: none", "escalations: builder to builder-strong"
+        )
+        for text in (missing_usage, unknown, bad_resolved, bad_escalations):
+            self.run_cli("run", "--verdict", "DONE", "--input", "-", stdin=text, expect=2)
+        self.run_cli("run", "--verdict", "DONE", expect=2)
+        self.run_cli("run", "--verdict", "DONE", "--input", "-", stdin=RUN_BLOCK)
+
+    def test_run_fields_option(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        fields = {
+            "task": "implement issue 1",
+            "session": "conv_1",
+            "agent": "builder id abc v1",
+            "agent-kit": "1234567 dirty=false",
+            "intended": "build = opencode-native opencode-go/deepseek effort high vendor deepseek",
+            "resolved": "opencode-native opencode-go/deepseek effort high",
+            "usage": "none",
+            "mismatch": "none",
+            "procedure": "skills/implement/SKILL.md at %s" % BASE,
+            "repo": "/repo base %s head none" % BASE,
+            "refs": "fetched",
+            "corrections": "none",
+            "base-checkout": "unchanged",
+            "escalations": "none",
+        }
+        args = []
+        for key, value in fields.items():
+            args.extend(["--field", f"{key}={value}"])
+        self.run_cli("run", "--verdict", "DONE", *args)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"][0]["resolved"], fields["resolved"])
+        self.assertEqual(shown["runs"][0]["phase"], "implement")
+
+    def test_later_run_record_for_a_session_replaces_the_earlier(self):
+        self.init_task()
+        self.session("implement", "conv_1", "builder", "BLOCKED")
+        self.record("conv_1", "builder", "DONE", corrections="1: wrong base SHA in packet")
+        self.session("review", "conv_2", "critic", "APPROVE")
+        runs = json.loads(self.run_cli("show").stdout)["runs"]
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(runs[0]["corrections"], "1: wrong base SHA in packet")
+        self.assertEqual(runs[0]["verdict"], "DONE")
+        self.assertEqual(runs[0]["updates"], 1)
+        self.assertTrue(runs[1]["session"].startswith("conv_2 "))
 
     def test_publish_tree_mismatch_exits_one_and_is_reported(self):
-        self.init_task()
-        self.freeze_task()
-        self.record_run()
+        self.prelude()
         self.run_cli("head", "--sha", FINAL, "--tree", TREE)
         result = json.loads(
             self.run_cli(
@@ -299,66 +631,23 @@ class TaskStateTests(unittest.TestCase):
         self.assertFalse(result["tree_match"])
         shown = json.loads(self.run_cli("show").stdout)
         self.assertFalse(shown["publish"]["tree_match"])
-        missing = self.run_cli("missing", expect=1).stdout
-        self.assertIn("published tree equals reviewed tree", missing)
+        self.assertIn("published tree equals reviewed tree", self.missing_text())
 
-    def test_run_parsing_rejects_bad_blocks(self):
+    def test_freeze_idempotent_and_immutable(self):
         self.init_task()
-        missing_usage = RUN_BLOCK.replace(
-            "usage: opencode-go/deepseek=unpriced (10 tokens: 5 in, 5 out, 0 cache read)\n",
-            "",
-        )
+        self.freeze_task()
+        self.freeze_task()
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"].count("issue"), 1)
         self.run_cli(
-            "run", "--phase", "implement", "--input", "-", stdin=missing_usage, expect=2
-        )
-        unknown = RUN_BLOCK.replace("mismatch: none", "mismatch: none\nextra: value")
-        self.run_cli(
-            "run", "--phase", "implement", "--input", "-", stdin=unknown, expect=2
-        )
-        bad_resolved = RUN_BLOCK.replace(
-            "resolved: opencode-native opencode-go/deepseek effort high",
-            "resolved: opencode-native",
-        )
-        self.run_cli(
-            "run", "--phase", "implement", "--input", "-", stdin=bad_resolved, expect=2
-        )
-        self.run_cli("run", "--phase", "implement", expect=2)
-        self.run_cli("run", "--input", "-", stdin=RUN_BLOCK, expect=2)
-        self.run_cli(
-            "run", "--phase", "publish", "--input", "-", stdin=RUN_BLOCK, expect=2
-        )
-        bad_escalations = RUN_BLOCK.replace(
-            "escalations: none", "escalations: builder to builder-strong"
-        )
-        self.run_cli(
-            "run", "--phase", "implement", "--input", "-", stdin=bad_escalations,
+            "freeze-issue",
+            "--input",
+            "-",
+            stdin="different text",
             expect=2,
         )
-
-    def test_run_fields_option(self):
-        self.init_task()
-        fields = {
-            "task": "implement issue 1",
-            "session": "conv_1",
-            "agent": "builder id abc v1",
-            "agent-kit": "1234567 dirty=false",
-            "intended": "build = opencode-native opencode-go/deepseek effort high vendor deepseek",
-            "resolved": "opencode-native opencode-go/deepseek effort high",
-            "usage": "none",
-            "mismatch": "none",
-            "procedure": "skills/implement/SKILL.md at %s" % BASE,
-            "repo": "/repo base %s head none" % BASE,
-            "refs": "fetched",
-            "corrections": "none",
-            "base-checkout": "unchanged",
-            "escalations": "none",
-        }
-        args = []
-        for key, value in fields.items():
-            args.extend(["--field", f"{key}={value}"])
-        self.run_cli("run", "--phase", "implement", *args)
         shown = json.loads(self.run_cli("show").stdout)
-        self.assertEqual(shown["runs"][0]["resolved"], fields["resolved"])
+        self.assertEqual(shown["events"].count("issue"), 1)
 
     def test_bad_names_and_uninitialized(self):
         bad_task = subprocess.run(
@@ -492,158 +781,6 @@ class TaskStateTests(unittest.TestCase):
         copy.write_text("tampered")
         self.run_cli("inputs", "--dir", str(inputs), expect=2)
 
-    def test_later_run_record_for_a_session_replaces_the_earlier(self):
-        self.init_task()
-        self.record_run()
-        corrected = RUN_BLOCK.replace(
-            "corrections: none", "corrections: 1: wrong base SHA in packet"
-        )
-        self.run_cli("run", "--phase", "implement", "--input", "-", stdin=corrected)
-        other = RUN_BLOCK.replace("session: conv_1 ", "session: conv_2 ")
-        self.run_cli("run", "--phase", "review", "--input", "-", stdin=other)
-        runs = json.loads(self.run_cli("show").stdout)["runs"]
-        self.assertEqual(len(runs), 2)
-        self.assertEqual(runs[0]["corrections"], "1: wrong base SHA in packet")
-        self.assertEqual(runs[0]["updates"], 1)
-        self.assertTrue(runs[1]["session"].startswith("conv_2 "))
-
-    def test_full_task_with_validation_is_complete(self):
-        self.record_full_task()
-        result = json.loads(self.run_cli("missing").stdout)
-        self.assertTrue(result["complete"], result)
-        runs = json.loads(self.run_cli("show").stdout)["runs"]
-        self.assertEqual(
-            [run["phase"] for run in runs],
-            ["implement", "review", "implement", "review", "validate"],
-        )
-
-    def test_missing_requires_a_critic_run(self):
-        self.init_task()
-        self.freeze_task()
-        self.record_run()
-        missing = self.missing_list()
-        self.assertIn("critic (review) run record", missing)
-        self.assertNotIn("implementer (implement) run record", missing)
-
-    def test_missing_requires_an_implementer_run(self):
-        self.init_task()
-        self.record_session("review", "conv_2", "critic")
-        self.assertIn("implementer (implement) run record", self.missing_list())
-
-    def test_validate_checks_need_a_validate_run_and_back(self):
-        self.init_task()
-        self.run_cli(
-            "check", "--phase", "validate", "--command", "deploy", "--exit", "0"
-        )
-        self.assertIn(
-            "validate run record (validate checks are recorded)", self.missing_list()
-        )
-        self.record_session("validate", "conv_5", "builder")
-        missing = self.missing_list()
-        self.assertFalse(any(item.startswith("validate") for item in missing), missing)
-
-    def test_validate_run_without_validate_check_is_missing(self):
-        self.init_task()
-        self.record_session("validate", "conv_5", "builder")
-        self.assertIn("validate check (a validate run is recorded)", self.missing_list())
-
-    def test_escalation_needs_a_target_run_listing_it(self):
-        self.init_task()
-        self.record_run()
-        self.record_session("review", "conv_2", "critic")
-        self.run_cli(
-            "escalation",
-            "--from",
-            "builder",
-            "--to",
-            "builder-strong",
-            "--trigger",
-            "blocking-finding",
-        )
-        joined = "\n".join(self.missing_list())
-        self.assertIn("no implement run record for builder-strong after it", joined)
-        self.assertIn("is not in a builder-strong run record's escalations", joined)
-
-    def test_target_run_before_the_escalation_does_not_count(self):
-        self.init_task()
-        self.record_session(
-            "implement",
-            "conv_3",
-            "builder-strong",
-            "builder -> builder-strong: blocking-finding",
-        )
-        self.run_cli(
-            "escalation",
-            "--from",
-            "builder",
-            "--to",
-            "builder-strong",
-            "--trigger",
-            "blocking-finding",
-        )
-        joined = "\n".join(self.missing_list())
-        self.assertIn("no implement run record for builder-strong after it", joined)
-
-    def test_escalation_field_without_record_is_missing(self):
-        self.init_task()
-        self.record_session(
-            "implement",
-            "conv_3",
-            "builder-strong",
-            "builder -> builder-strong: hard-at-intake",
-        )
-        joined = "\n".join(self.missing_list())
-        self.assertIn(
-            "lists escalation builder -> builder-strong: hard-at-intake "
-            "with no escalation record",
-            joined,
-        )
-
-    def test_escalation_trigger_must_agree(self):
-        self.init_task()
-        self.run_cli(
-            "escalation",
-            "--from",
-            "builder",
-            "--to",
-            "builder-strong",
-            "--trigger",
-            "check-failing",
-        )
-        self.record_session(
-            "implement",
-            "conv_3",
-            "builder-strong",
-            "builder -> builder-strong: blocking-finding",
-        )
-        joined = "\n".join(self.missing_list())
-        self.assertIn("with no escalation record", joined)
-        self.assertIn("is not in a builder-strong run record's escalations", joined)
-
-    def test_updated_run_record_supplies_the_escalation(self):
-        self.init_task()
-        self.run_cli(
-            "escalation",
-            "--from",
-            "builder",
-            "--to",
-            "builder-strong",
-            "--trigger",
-            "second-fix-cycle",
-        )
-        self.record_session("implement", "conv_3", "builder-strong")
-        self.assertTrue(
-            any("escalations field" in item for item in self.missing_list())
-        )
-        self.record_session(
-            "implement",
-            "conv_3",
-            "builder-strong",
-            "builder -> builder-strong: second-fix-cycle",
-        )
-        self.assertFalse(
-            any("escalation" in item for item in self.missing_list())
-        )
 
 
 if __name__ == "__main__":
