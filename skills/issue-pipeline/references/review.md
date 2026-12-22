@@ -1,0 +1,82 @@
+# Reviewing a change before publication
+
+The [issue-pipeline hub](../SKILL.md) points here for the critic dispatch:
+the snapshot revision, the packet and fix-cycle rules.
+
+## Snapshot the uncommitted work
+
+Workers leave edits uncommitted. Turn the worktree into a reviewable
+revision with the repo's review procedure (`phases.review`) snapshot recipe
+when it has one, or this generic recipe. It builds a commit from a temporary
+index in a private directory, moves no ref or index entry, prints only the
+snapshot SHA, and exits non-zero if any git step fails. Dispatch the review
+only after it exits 0:
+
+```sh
+(d=$(mktemp -d) || exit
+  export GIT_INDEX_FILE="$d/index"
+  git -C <worktree> read-tree HEAD && git -C <worktree> add -A &&
+    t=$(git -C <worktree> write-tree) &&
+    git -C <worktree> commit-tree -p HEAD -m 'review snapshot' "$t"
+  s=$?; rm -rf "$d"; exit "$s")
+```
+
+Record the snapshot SHA as the reviewed head for this cycle and its tree
+(`git -C <worktree> rev-parse <snapshot>^{tree}`). A later edit is a new
+snapshot and a new review.
+
+## Choose the critic
+
+The critic's vendor must differ from the vendor of **every** model that
+implemented the change:
+
+- Track each implementer turn's vendor from the roster row of the agent that
+  ran it (`builder` or `builder-strong`). If a run record's `mismatch` says
+  the session resolved to a different model or harness, its vendor is not
+  established: stop and ask the user or identify the vendor before choosing.
+- After an escalation to `builder-strong`, the implementer vendors include
+  both `builder`'s and `builder-strong`'s. Pick the critic row whose vendor
+  is not in that set (with the default tiers, `critic-alt`/Moonshot).
+- No roster row differs: say so and stop. Never review same-vendor, and
+  never let model routing override this rule.
+
+## Packet
+
+Use the `delegate` packet rules and add:
+
+- the worktree (relative and absolute), base SHA, the snapshot head SHA and
+  its tree;
+- the repo's review procedure path read at the base commit;
+- the frozen acceptance criteria: path + sha256 of the frozen issue file and
+  the text quoted when short;
+- the acceptance bar: the acceptance criteria plus correctness, security or
+  data-loss defects reachable in normal use;
+- the draft commit message and PR body, so the privacy scan covers them;
+- the required report: the repo procedure's full report followed by the
+  `FACTORY-REPORT` block with `role: review`, `head:` the snapshot SHA, and
+  `verdict: APPROVE|REQUEST_CHANGES|BLOCKED`.
+
+The review is read-only. The critic never edits, commits, pushes or opens a
+PR.
+
+## Verdict and fix cycles
+
+- `APPROVE`: proceed to validation and publication. Carry non-blocking
+  notes into the PR body or final report.
+- `BLOCKED`: if the blocker is a mistake in the packet (wrong path, SHA or
+  missing input), correct the packet on the same critic session as
+  `delegate` step 6 allows. If it is missing access or an unresolved design
+  choice, ask the user.
+- `REQUEST_CHANGES`: any blocking finding starts a fix cycle. Send the
+  implementer the frozen criteria, the acceptance bar, the blocking
+  findings with their `path:line` evidence and the repo procedure; do not
+  ask it to satisfy non-blocking notes. Follow the escalation and cycle cap
+  in the skill.
+
+From the second review cycle on, dispatch a **delta review** per the repo's
+review procedure: give the critic the prior cycle's findings, the diff since
+the last reviewed head (or the interdiff of the PR base/head diffs when the
+base moved), and the acceptance bar. The critic verifies each prior finding
+as fixed or still open, reviews the changed lines, and reports a new finding
+outside the changed lines as non-blocking unless it is a
+`reachable-in-normal-use` correctness, security or data-loss defect.
