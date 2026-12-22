@@ -98,8 +98,10 @@ task_state.py procedure --repo <owner>/<repo> --task <task> \
   --phase implement|review|validate|publish --path <path> --repo-commit <sha>
 ```
 
-Records the resolved procedure path and the target repo commit (a 7-40
-character hex SHA, not a branch name) it was read at.
+Records the resolved procedure path (repo-relative) and the target repo
+commit (a 7-40 character hex SHA, not a branch name) it was read at: the
+base SHA, since every worker reads its procedure from the procedure
+worktree at the base commit.
 
 ### `check`
 
@@ -120,7 +122,8 @@ it.
 ### `run`
 
 ```sh
-task_state.py run --repo <owner>/<repo> --task <task> --input - <<'EOF'
+task_state.py run --repo <owner>/<repo> --task <task> \
+  --phase implement|review|validate --input - <<'EOF'
 AGENT-KIT-RUN
 ...
 END-AGENT-KIT-RUN
@@ -128,6 +131,9 @@ EOF
 ```
 
 (`--field KEY=VALUE`, repeated for every field, is the alternative.)
+`--phase` is required: the phase the session ran (`implement` for an
+implementer or fix session, `review` for a critic, `validate` for the
+validate session).
 
 Parses the last `AGENT-KIT-RUN` block (fields from
 [the run record](../../delegate/references/report.md#run-record)) and
@@ -143,7 +149,8 @@ record. Every field is required: `task`, `session`, `agent`,
 `repo`, `refs`, `corrections`, `base-checkout`, `escalations`. `resolved`
 must have the form `<harness> <model> effort <effort>`; those values come
 from the session's own info (`sys_session_get_info`), not from the tier
-file.
+file. `escalations` must be `none` or `<from> -> <to>: <trigger>; ...`; the
+escalated-to session's record lists the escalation that started it.
 
 ### `escalation`
 
@@ -154,8 +161,10 @@ task_state.py escalation --repo <owner>/<repo> --task <task> \
 ```
 
 Records one escalation with its trigger. Record it before the dispatch it
-causes. Record every move from `builder`
-to `builder-strong` and the trigger that caused it.
+causes. Record every move from `builder` to `builder-strong` and the
+trigger that caused it. `--from` and `--to` are the agent names exactly as
+the run records' `agent:` field gives them (the roster names, with any
+suffix), so `missing` can match the escalation to the sessions.
 
 ### `head`
 
@@ -216,11 +225,17 @@ stderr and no JSON. It checks:
   read at (and any recorded `validate`/`publish` procedure has both);
 - at least one check with a command and exit status, and every check has an
   exit status or a deferral reason;
-- at least one worker run record with `resolved` harness, model and effort
-  and the `agent-kit` field (every recorded run already has all
-  `AGENT-KIT-RUN` fields);
-- every escalation has a trigger, and if a run records escalations other
-  than `none`, an escalation event exists;
+- every run record has all `AGENT-KIT-RUN` fields, `resolved` harness,
+  model and effort, a phase, and a parseable `escalations` field;
+- a run record for every phase the task went through: at least one
+  `implement` session and one `review` (critic) session; a `validate`
+  session whenever a `validate` check is recorded, and a `validate` check
+  whenever a `validate` session is recorded;
+- escalations agree both ways: every escalation event has a trigger, its
+  `--to` agent has an `implement` run record first recorded after the
+  escalation, and that agent's run record lists it in `escalations`; and
+  every escalation a run record lists has a matching escalation event (same
+  from, to and trigger);
 - final head SHA and tree;
 - publication PR URL, published head/tree, reviewed head/tree, tree match
   true, and a reviewed tree equal to the final head tree.

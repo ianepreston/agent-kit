@@ -48,6 +48,8 @@ RUN_KEYS = (
     "escalations",
 )
 PHASES = ("implement", "review", "validate", "publish")
+RUN_PHASES = ("implement", "review", "validate")
+ESCALATION_ENTRY_RE = re.compile(r"^(\S+)\s*->\s*(\S+)\s*:\s*(\S+)$")
 ESCALATION_TRIGGERS = (
     "check-failing",
     "blocking-finding",
@@ -132,7 +134,7 @@ def replay(events, repo, task):
         "publish": None,
         "events": [],
     }
-    for event in events:
+    for seq, event in enumerate(events):
         kind = event["event"]
         summary["events"].append(kind)
         if kind == "init":
@@ -167,11 +169,14 @@ def replay(events, repo, task):
             summary["checks"].append(item)
         elif kind == "run":
             fields = {key: event["fields"].get(key) for key in RUN_KEYS}
+            fields["phase"] = event.get("phase")
             fields["recorded_at"] = event["at"]
+            fields["first_seq"] = seq
             session = session_id(fields.get("session"))
             for index, earlier in enumerate(summary["runs"]):
                 if session and session_id(earlier.get("session")) == session:
                     fields["updates"] = earlier.get("updates", 0) + 1
+                    fields["first_seq"] = earlier["first_seq"]
                     summary["runs"][index] = fields
                     break
             else:
@@ -181,6 +186,7 @@ def replay(events, repo, task):
         elif kind == "escalation":
             summary["escalations"].append(
                 {
+                    "seq": seq,
                     "at": event["at"],
                     "from": event["from"],
                     "to": event["to"],
@@ -208,6 +214,30 @@ def session_id(value):
     if not isinstance(value, str) or not value.split():
         return None
     return value.split()[0]
+
+
+def agent_name(value):
+    """The agent name: the first word of a run record's `agent` field."""
+    if not isinstance(value, str) or not value.split():
+        return None
+    return value.split()[0]
+
+
+def parse_escalations(value):
+    """Parse a run record's `escalations` field into (from, to, trigger) tuples.
+
+    Returns None when the field is not `none` and does not parse.
+    """
+    value = (value or "").strip()
+    if value == "none":
+        return []
+    entries = []
+    for part in value.split(";"):
+        match = ESCALATION_ENTRY_RE.fullmatch(part.strip())
+        if not match:
+            return None
+        entries.append(match.groups())
+    return entries
 
 
 def summarize(args):
@@ -318,21 +348,72 @@ def missing_fields(directory, summary):
         ):
             missing.append(f"check {index} command and exit status")
 
-    if not summary["runs"]:
+    runs = summary["runs"]
+    if not runs:
         missing.append("worker run record with resolved harness, model and effort")
-    for index, run in enumerate(summary["runs"], 1):
+    run_escalations = []
+    for index, run in enumerate(runs, 1):
         for key in RUN_KEYS:
             if not run.get(key):
                 missing.append(f"run {index} field {key}")
         if not run.get("resolved") or not RESOLVED_RE.fullmatch(run["resolved"]):
             missing.append(f"run {index} resolved harness, model and effort")
+        if run.get("phase") not in RUN_PHASES:
+            missing.append(f"run {index} phase (implement, review or validate)")
+        entries = parse_escalations(run.get("escalations"))
+        if entries is None:
+            missing.append(
+                f"run {index} escalations field is not `none` or "
+                "`<from> -> <to>: <trigger>; ...`"
+            )
+            entries = []
+        run_escalations.append(entries)
 
+    # Every phase the task went through has the run record of a worker session.
+    phases_run = {run.get("phase") for run in runs}
+    for phase, label in (("implement", "implementer"), ("review", "critic")):
+        if phase not in phases_run:
+            missing.append(f"{label} ({phase}) run record")
+    validated = any(check.get("phase") == "validate" for check in summary["checks"])
+    if validated and "validate" not in phases_run:
+        missing.append("validate run record (validate checks are recorded)")
+    if "validate" in phases_run and not validated:
+        missing.append("validate check (a validate run is recorded)")
+
+    # Escalation events and the run records' `escalations` fields agree both
+    # ways, and each escalation's target ran an implement session after it.
+    events_set = set()
     for index, escalation in enumerate(summary["escalations"], 1):
         if not escalation.get("trigger"):
             missing.append(f"escalation {index} trigger")
-    if summary["runs"] and not summary["escalations"]:
-        if any(run.get("escalations", "none").strip() != "none" for run in summary["runs"]):
-            missing.append("escalation record with trigger")
+        key = (escalation["from"], escalation["to"], escalation["trigger"])
+        events_set.add(key)
+        target_runs = [
+            (run, entries)
+            for run, entries in zip(runs, run_escalations)
+            if agent_name(run.get("agent")) == escalation["to"]
+        ]
+        if not any(
+            run.get("phase") == "implement" and run["first_seq"] > escalation["seq"]
+            for run, _ in target_runs
+        ):
+            missing.append(
+                f"escalation {index} ({escalation['from']} -> {escalation['to']}): "
+                f"no implement run record for {escalation['to']} after it"
+            )
+        if not any(key in entries for _, entries in target_runs):
+            missing.append(
+                f"escalation {index} ({escalation['from']} -> {escalation['to']}: "
+                f"{escalation['trigger']}) is not in a {escalation['to']} "
+                "run record's escalations field"
+            )
+    for index, entries in enumerate(run_escalations, 1):
+        for entry in entries:
+            if entry not in events_set:
+                missing.append(
+                    f"run {index} lists escalation {entry[0]} -> {entry[1]}: "
+                    f"{entry[2]} with no escalation record"
+                )
 
     head = summary["head"]
     if not head or not head.get("sha") or not head.get("tree"):
@@ -548,7 +629,12 @@ def cmd_run(args):
         fields = parse_run_text(text)
     else:
         fields = parse_run_fields(args.field)
-    append_event(directory, {"event": "run", "fields": fields})
+    if parse_escalations(fields["escalations"]) is None:
+        raise StateError(
+            "run record `escalations` must be `none` or "
+            "`<from> -> <to>: <trigger>; ...`"
+        )
+    append_event(directory, {"event": "run", "phase": args.phase, "fields": fields})
     return 0
 
 
@@ -699,6 +785,12 @@ def build_parser():
     p = task_parser(sub, "run", "record one worker session's AGENT-KIT-RUN block")
     p.add_argument("--input", help="file with an AGENT-KIT-RUN block, or - for stdin")
     p.add_argument("--field", action="append", default=[], help="KEY=VALUE run field")
+    p.add_argument(
+        "--phase",
+        required=True,
+        choices=RUN_PHASES,
+        help="the phase the worker session ran",
+    )
     p.set_defaults(handler=cmd_run)
 
     p = task_parser(sub, "escalation", "record an escalation and its trigger")

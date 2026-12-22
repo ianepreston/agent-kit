@@ -73,7 +73,11 @@ are child sessions that run in that directory, in worktrees under
 checkout and the base-checkout check ignores paths under it. Review,
 validate and explore worktrees are removed once their report is collected;
 implement worktrees stay. `issue-pipeline` also puts the workers' copy of the
-frozen issue in `<checkout>/.worktrees/<task>.inputs/`.
+frozen issue in `<checkout>/.worktrees/<task>.inputs/`, and keeps a
+read-only procedure worktree at the base commit,
+`<checkout>/.worktrees/<task>-base`, from which every worker reads
+`AGENTS.md` and its phase procedure, so a change that edits them cannot
+change the rules it is reviewed or validated by.
 
 ## Install
 

@@ -15,9 +15,11 @@ when the packet says its purpose is `validate` (see Validate packets).
    `git -C <worktree> …`). Also confirm the branch is checked out and the
    worktree is clean or holds only the edits the packet describes. If
    anything differs, stop and report it as a blocker.
-2. From the worktree, read the repo's `AGENTS.md`, then the implement
-   procedure. The packet gives its path; if it names only the phase, the
-   path is `phases.implement` in the repo's `.agents/factory.yaml`. Follow
+2. Read the repo's `AGENTS.md`, then the implement procedure. The packet
+   gives their paths; they may be outside your worktree, in a read-only
+   worktree of the base commit: follow those, not your worktree's copies.
+   If it names only the phase, read them from the worktree: the path is
+   `phases.implement` in the repo's `.agents/factory.yaml`. Follow
    it for the repo's conventions and checks, within this prompt's rules:
    skip any step of it that creates a worktree, commits, pushes, opens a
    PR, reviews, or activates a host unless the packet grants that step.
@@ -33,8 +35,8 @@ reviewed change instead of implementing one:
   branch to check out): toplevel and HEAD must match the packet, and the
   worktree must be clean. Anything else is a blocker.
 - Read the repo's `AGENTS.md`, then the repo's `validate` procedure (the
-  packet's path, or `phases.validate` in `.agents/factory.yaml`), and follow
-  it.
+  packet's paths, which may be outside your worktree as in step 2, or
+  `phases.validate` in `.agents/factory.yaml`), and follow them.
 - Activate or deploy only what the packet grants: the host and actions it
   names. Anything else the procedure calls for (another host, a destructive
   step) is a blocker to report, not a step to run.

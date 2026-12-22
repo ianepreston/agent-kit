@@ -6,8 +6,9 @@ the snapshot revision, the packet and fix-cycle rules.
 ## Snapshot the uncommitted work
 
 Workers leave edits uncommitted. Turn the worktree into a reviewable
-revision with the repo's review procedure (`phases.review`) snapshot recipe
-when it has one, or this generic recipe. It builds a commit from a temporary
+revision with the snapshot recipe of the repo's review procedure
+(`phases.review`, read in the procedure worktree at the base commit) when
+it has one, or this generic recipe. It builds a commit from a temporary
 index in a private directory, moves no ref or index entry, prints only the
 snapshot SHA, and exits non-zero if any git step fails. Dispatch the review
 only after it exits 0:
@@ -66,7 +67,11 @@ Use the `delegate` packet rules and add:
 
 - the review worktree `.worktrees/<task>-review-<n>` (relative and
   absolute), base SHA, the snapshot head SHA (its HEAD) and its tree;
-- the repo's review procedure path read at the base commit;
+- `AGENTS.md` and the repo's review procedure by their paths in the
+  procedure worktree at the base commit, `.worktrees/<task>-base/<path>`
+  (relative and absolute; [hub step 2.3](../SKILL.md#2-worktree-and-procedures)),
+  with the instruction to follow those and not the copies in the review
+  worktree, which the change may have edited or deleted;
 - the frozen acceptance criteria: the worker copy
   `.worktrees/<task>.inputs/issue.md` (relative and absolute) + its sha256,
   and the text quoted when short;

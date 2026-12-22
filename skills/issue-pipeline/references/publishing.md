@@ -10,8 +10,10 @@ edits.
 Do not publish until all of these hold:
 
 1. The manifest resolves the repo's `phases.publish` procedure (or the user
-   accepted publishing without one) and `dev_environment` (a v1 manifest
-   with no answer: ask).
+   accepted publishing without one) and the commit prefix:
+   `dev_environment.command_prefix`, or plain `git commit` when a v2
+   manifest omits `dev_environment` (the schema's default). A v1 manifest
+   says nothing about it: ask.
 2. The critic approved the reviewed tree at the reviewed head, and every
    blocking finding from earlier cycles is resolved.
 3. The manifest's `check` passed at that tree, and required validation
@@ -56,7 +58,10 @@ The prefix from the manifest prepares the fresh worktree's environment
 (for example, materialises ignored hook configuration): never skip it, set a
 hook-bypass variable, use `git stash`, amend, rebase or reset a published
 commit, or commit with plain `git commit` when the manifest names a prefix.
-Follow the repo's `phases.publish` procedure for the message and PII rules.
+Follow the repo's `phases.publish` procedure for the message and PII rules,
+read from the procedure worktree at the base commit
+([hub step 2.3](../SKILL.md#2-worktree-and-procedures)), not from the
+changed tree.
 
 After the commit:
 

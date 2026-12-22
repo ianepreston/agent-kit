@@ -24,8 +24,10 @@ Read the target repo's `.agents/factory.yaml` manifest
 reads only the manifest's `version`, `agents_md` and `phases`; this skill
 also reads the `grants` pointer, `check`, `dev_environment`,
 `validation_host` and `phases.publish`. A version 1 manifest still works
-for `delegate`; ask the user for any v2 field this skill needs that it
-lacks instead of guessing.
+for `delegate`. Apply the schema's v2 defaults (no `dev_environment`:
+plain `git commit`; no `validation_host`: no dev validation host); for a
+field this skill needs that has no default, or any v2 field missing from a
+v1 manifest when it is needed, ask the user instead of guessing.
 
 Your prompt names the agent-kit checkout path (`Agent-kit checkout: ...`).
 Call it `<kit>`. Record task state only by running
@@ -122,7 +124,9 @@ state).
 - **Resume** the same task name when an earlier run of this task stopped to
   ask the user and the user's answer continues it, and its worktree
   `.worktrees/<task>` still exists on the recorded base. Do not re-run
-  `init`, `base` or `procedure`; continue from the step that stopped. You
+  `init`, `base` or `procedure`; continue from the step that stopped. If
+  the procedure worktree `.worktrees/<task>-base` is gone, recreate it at
+  the recorded base SHA (step 2.3). You
   may re-run `freeze-issue` and `inputs` only with identical content (they
   are idempotent and refuse anything else). Worker sessions from the
   earlier run are finished: dispatch new ones, each with its own run
@@ -163,17 +167,37 @@ state).
    python3 "<kit>/scripts/task_state.py" base --repo <owner>/<repo> \
      --task <task> --branch <default> --sha <base-sha>
    ```
-3. Resolve each phase's procedure from the manifest at the base commit
-   (`implement`, `review`, `validate`, `publish`; `phases.<phase>`). Record
-   its path and the target repo commit it was read at:
+3. Create the **procedure worktree**: a detached, read-only worktree at the
+   base SHA that holds the repo's rules and procedures as they were before
+   the change:
+
+   ```sh
+   git -C <checkout> worktree add --detach .worktrees/<task>-base <base-sha>
+   ```
+
+   The change under review or validation may edit `AGENTS.md` or a phase
+   procedure (even the review procedure that judges it), or delete one.
+   Workers therefore never take their rules from the worktree they work
+   in: every packet names `AGENTS.md` and the phase procedure by their
+   paths in the procedure worktree, relative
+   (`.worktrees/<task>-base/<path>`) and absolute, and says to follow those
+   and not the copies in the worktree under work. It is inside the
+   checkout, so opencode-native workers can read it. Nobody writes to it.
+   It stays for the whole task, including a stop that may be resumed, and
+   is removed at the end (step 8).
+4. Resolve each phase's procedure from the manifest in the procedure
+   worktree (`implement`, `review`, `validate`, `publish`;
+   `phases.<phase>`). Record its repo-relative path and the base commit:
 
    ```sh
    python3 "<kit>/scripts/task_state.py" procedure --repo <owner>/<repo> \
      --task <task> --phase <phase> --path <path> --repo-commit <base-sha>
    ```
 
-   Read the repo's `agents_md` and the `grants` pointer at the base commit.
-   A missing phase or missing field: ask the user, do not guess.
+   Read the repo's `agents_md` and the `grants` pointer there too, and
+   follow the base versions yourself (for example, the review procedure's
+   snapshot recipe). A missing phase or missing field: ask the user, do not
+   guess.
 
 ## 3. Implement
 
@@ -185,8 +209,9 @@ state).
    [`delegate` step 4](../delegate/SKILL.md#4-write-the-packet): worktree
    path relative and absolute, branch, base SHA, frozen acceptance
    criteria (the worker copy's path + sha256, and text when short),
-   permitted files or scope boundaries, the repo `implement` procedure
-   path, and the git policy: edits stay uncommitted; no commit, push, PR or
+   permitted files or scope boundaries, `AGENTS.md` and the `implement`
+   procedure by their procedure-worktree paths (step 2.3), and the git
+   policy: edits stay uncommitted; no commit, push, PR or
    issue comment (workers never publish). Add the exact check command:
    `timeout <timeout> <command>` from the manifest's `check`, prefixed by
    `dev_environment.command_prefix` when `dev_environment.apply_to_check`
@@ -211,7 +236,7 @@ state).
 
    ```sh
    python3 "<kit>/scripts/task_state.py" run --repo <owner>/<repo> \
-     --task <task> --input - <<'EOF'
+     --task <task> --phase implement --input - <<'EOF'
    AGENT-KIT-RUN
    task: ...
    ...
@@ -221,8 +246,15 @@ state).
      --task <task> --from builder --to builder-strong --trigger <trigger>
    ```
 
-   `run` validates all `AGENT-KIT-RUN` fields and that `resolved` gives
-   harness, model and effort.
+   `--phase` is the phase the session ran (`implement`, `review` or
+   `validate`). Name agents in `escalation` exactly as the run records'
+   `agent:` field does (roster names, with any suffix), and list the
+   escalation in the escalated-to session's `escalations` field
+   (`builder -> builder-strong: <trigger>`). `run` validates all
+   `AGENT-KIT-RUN` fields, that `resolved` gives harness, model and effort,
+   and the `escalations` format; `missing` (step 8) checks that every phase
+   used has its sessions' run records and that escalations and run records
+   agree.
 5. If the report is missing or incomplete, follow `delegate`
    [step 6](../delegate/SKILL.md#6-collect-the-report) (one continuation on
    the same child, only after
@@ -284,13 +316,16 @@ still missing, stop and ask.
 4. Write the review packet per
    [`delegate` step 4](../delegate/SKILL.md#4-write-the-packet) and
    [review](references/review.md#packet): the review worktree (relative and
-   absolute), base SHA, snapshot head SHA and tree, the repo `review`
-   procedure path, frozen acceptance criteria (worker copy path + sha256),
+   absolute), base SHA, snapshot head SHA and tree, `AGENTS.md` and the
+   `review` procedure by their procedure-worktree paths (step 2.3; the
+   change may have edited the copies in the review worktree), frozen
+   acceptance criteria (worker copy path + sha256),
    the acceptance bar (criteria plus correctness, security or data-loss
    defects reachable in normal use), the draft commit message and PR body
    for the privacy scan, and the required report. The review is read-only.
 5. Dispatch the critic (`purpose: review`), wait, collect, record the run
-   and any checks it reports (`--agent critic`). Check the run record
+   (`run --phase review`) and any checks it reports
+   (`check --phase review --agent <critic agent>`). Check the run record
    against the roster; report any mismatch first.
 6. Act on the `FACTORY-REPORT` verdict:
    - `APPROVE`: go to step 6 (validation). Carry non-blocking notes into
@@ -324,7 +359,8 @@ trigger stay recorded.
 For each fix turn (check failure or blocking findings):
 
 1. Write a packet with the same task worktree, base SHA, frozen criteria,
-   acceptance bar and implement procedure path, plus the exact failing
+   acceptance bar and the procedure-worktree paths of `AGENTS.md` and the
+   implement procedure, plus the exact failing
    check command/output or the critic's blocking findings with their
    `path:line` evidence. Do not ask the implementer to satisfy
    non-blocking notes. It leaves edits uncommitted.
@@ -355,10 +391,15 @@ procedure, edits nothing in the repo, activates only what the packet
 grants, and reports with `role: validate` and `DONE` or `BLOCKED`.
 
 1. Resolve `phases.validate` and `validation_host` from the manifest, and
-   read the repo's `grants` pointer at the base commit. A v1 manifest or
-   missing field: ask the user. If the change needs no live host (the
-   validate procedure says so), local validation may run without host
-   authority; if it activates or deploys to `validation_host`, the user's
+   read the repo's `grants` pointer, in the procedure worktree. No
+   `phases.validate`: ask the user. A v2 manifest without
+   `validation_host` means the repo has no dev validation host (see the
+   [schema](../delegate/references/manifest.md)): run only validation that
+   needs no live host, and ask only if the validate procedure calls for a
+   host. A v1 manifest has no `validation_host`: ask if the procedure calls
+   for a host. If the change needs no live host (the validate procedure
+   says so), local validation may run without host authority; if it
+   activates or deploys to `validation_host`, the user's
    request must cover that deployment and non-destructive validation under
    the repo's grants (for example, an `AGENTS.md` grant that asking to
    resolve an issue authorizes deploying to the dev host with no per-switch
@@ -380,21 +421,31 @@ grants, and reports with `role: validate` and `DONE` or `BLOCKED`.
    the run left files there: keep it and report its `git status --short`.
 3. Packet: a first line saying its purpose is `validate` (the builder's
    prompt switches to its validate mode on it), the validate worktree
-   (relative and absolute) and its head (the
-   approved snapshot SHA) and tree, base SHA, frozen criteria (worker copy
-   path + sha256), `validate` procedure path, `validation_host`, the scope
-   of the user's grant read through `AGENTS.md` (the worker also reads
-   `AGENTS.md`): which host and which actions it may activate, and that it
-   makes no repo edits, commits, pushes or PRs. Record the procedure
-   path/repo commit if used. Dispatch, wait, collect, record the run and
-   its checks/evidence (`--phase validate`).
-4. If the validate worker reports `verdict: BLOCKED` (for example a
-   guardrail such as `blast_radius` DENY refuses a deploy), record the
-   run/checks, stop, and ask the user with the exact denied command and
-   what they need to run. Never work around it: do not reword the command,
-   retry with another worker, harness, key or transport, or run the denied
-   action yourself. If the user runs it and reports the result, record it
-   and continue only if it passed.
+   (relative and absolute) and its head (the approved snapshot SHA) and
+   tree, base SHA, frozen criteria (worker copy path + sha256), `AGENTS.md`
+   and the `validate` procedure by their procedure-worktree paths (step
+   2.3; the change may have edited the copies under validation),
+   `validation_host` (or "none"), the scope of the user's grant read
+   through `AGENTS.md`: which host and which actions it may activate, and
+   that it makes no repo edits, commits, pushes or PRs. Dispatch, wait,
+   collect, and record the run (`run --phase validate`) and its
+   checks/evidence (`check --phase validate`).
+4. Act on `verdict: BLOCKED` by its cause, as for any worker:
+   - **A mistake in the packet** (wrong worktree, SHA or path, a missing
+     input, or a grant the user's request covers that the packet left
+     out): correct it on the **same** child per `delegate`
+     [step 6](../delegate/SKILL.md#6-collect-the-report), at most two
+     corrections, each recorded in the session's `corrections` (update
+     its run record).
+   - **A denied or refused action** (for example a guardrail such as
+     `blast_radius` DENY refusing a deploy), **missing access**, or a step
+     the grant does not cover: record the run and checks, stop, and ask
+     the user with the exact command and what they need to run or grant.
+     Never work around it: do not reword the command, retry with another
+     worker, harness, key or transport, or run the denied action yourself.
+     If the user runs it and reports the result, record it and continue
+     only if it passed.
+   - **Validation ran and failed**: step 5.
 5. Any failed or degraded validation, host error and activation error stops
    the pipeline: report it and ask; do not retry, roll back or publish. A
    missing access preflight is reported with the operator action; ask.
@@ -407,11 +458,13 @@ Follow [publish](references/publishing.md). In short:
   tree, required validation passed, the user's request covers publication
   under the target repo's rules (its `AGENTS.md`, reached through the
   manifest's `grants` pointer, and the procedures it delegates that
-  authority to), and the manifest resolves `dev_environment` and
-  `phases.publish` (ask if v1/missing). Publication unclear: ask.
+  authority to), and the manifest resolves `phases.publish` (ask if it is
+  missing). Publication unclear: ask.
 - Commit inside the repo's dev environment using
   `dev_environment.command_prefix` from the manifest, never a hardcoded
-  command, with the message on stdin:
+  command; a v2 manifest without `dev_environment` means plain
+  `git commit`, and a v1 manifest leaves it unknown, so ask. The message
+  goes on stdin:
   `<command_prefix> git commit -F - <<'EOF'` from the worktree. Stage only
   reviewed paths; no stash, amend, rebase or force-push. Record
   `head --sha <sha> --tree <tree>`; the committed tree must equal the
@@ -444,13 +497,20 @@ affected checks, deferred validation), the task worktree path, and the task
 state path. Run `task_state missing --repo <owner>/<repo> --task <task>`
 for a task that reached a PR and report any missing Evaluability fields.
 
+When the task is finished (published, or stopped and the user does not
+want it resumed), remove the procedure worktree once no worker session is
+running: `git -C <checkout> worktree remove .worktrees/<task>-base`. A
+refusal means something wrote to it: keep it and report its
+`git status --short`. Leave the task worktree in place.
+
 ## Where this stops and asks
 
 - The request is inspection only; or the issue is stale / already satisfied.
 - Earlier task state exists and it is unclear whether to resume or start
   over.
-- The manifest is v1 or lacks a field this skill needs; a phase procedure
-  is missing; the issue leaves a material choice open.
+- The manifest lacks a field this skill needs that has no v2 default (or
+  is v1 and the field is needed); a phase procedure is missing; the issue
+  leaves a material choice open.
 - A fetch, check, report or worker fails after its allowed continuation;
   a worker reports `BLOCKED` from missing access or a denied command.
 - No critic row has a vendor differing from every implementer vendor, or a
