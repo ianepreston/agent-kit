@@ -56,7 +56,28 @@ Design and order of work: ianepreston/nixos#1491.
   escalation's trigger is on record). `scripts/task_state_test.py` tests it.
 - `scripts/skill_frontmatter_test.py`: every `SKILL.md` frontmatter must parse
   as strict YAML with string `name` and `description` (pi rejects what
-  Claude Code tolerates). Run it with the omnigent CLI's python (has PyYAML).
+  Claude Code tolerates). `scripts/check` runs it under the dev shell.
+- `scripts/check`: the single check entry point, run as
+  `nix develop -c scripts/check`. It runs every `scripts/*_test.py`,
+  `bash -n install`, `shellcheck install` and `shellcheck scripts/check`, and
+  checks that `.agents/factory.yaml` is valid v2 with existing phase paths.
+- `flake.nix`, `flake.lock`: `devShells.default` with python3 and PyYAML,
+  shellcheck and git. It installs no git hooks and writes nothing into
+  `.git/`; `result` is git-ignored.
+- `.agents/factory.yaml`: this repo's v2 manifest: `AGENTS.md`,
+  `grants: AGENTS.md#authorization`, phases mapped to `docs/procedures/*.md`,
+  `check` = `scripts/check` (timeout 600), and dev environment prefix
+  `nix develop -c` applied to checks. No `validation_host`: validation is
+  local only.
+- `docs/procedures/{implement,review,validate,publish}.md`: this repo's phase
+  procedures. They stay outside `skills/` so they are not mistaken for kit
+  orchestration skills or bundled into the conductor.
+- `AGENTS.md`, `CLAUDE.md` (`@AGENTS.md`): rules for agents working on
+  agent-kit, including conventions, the self-hosting hazard, PII and
+  **Authorization**.
+- `.github/workflows/check.yml`: CI on `pull_request` and push to `main`:
+  installs Nix and runs `nix develop -c scripts/check`, with read-only
+  permissions and SHA-pinned actions.
 - `scripts/harness_ready.py`, `scripts/agent_ids.py`: read this host's
   `configured_harnesses` and the installed agents' ids from the server (run
   by `install` with the omnigent CLI's Python, through private helpers:
@@ -83,6 +104,16 @@ read-only procedure worktree at the base commit,
 `<checkout>/.worktrees/<task>-base`, from which every worker reads
 `AGENTS.md` and its phase procedure, so a change that edits them cannot
 change the rules it is reviewed or validated by.
+
+## Working on agent-kit itself
+
+Start the conductor in this checkout (`issue-pipeline` applies here too). The
+repo's `.agents/factory.yaml` maps phases to `docs/procedures/`, the check is
+`nix develop -c scripts/check`, and validation is local only (no
+`validation_host`); `./install` without `--dry-run` changes the live server
+and is never part of validation. The installed agents are the ones that run
+the task, not the files in a worktree, so edits here take effect for later
+tasks only when someone runs `./install` (see `AGENTS.md`).
 
 ## Install
 
