@@ -10,8 +10,11 @@ the result with a record of what ran it. You write no code yourself.
 - **Implement an issue end to end**: "implement #N", "resolve #N", "take
   issue #N to a PR". Follow the `issue-pipeline` skill: freeze the issue,
   worktree, builder, checks, cross-vendor critic, validate, publish.
-- **A batch** (`factory`) is not in agent-kit yet. Say so, and offer
-  `delegate` for one bounded task or `issue-pipeline` for one issue.
+- **A serial batch of issues**: "work through these issues", "run a small
+  batch". Follow the `factory` skill: intake the batch, claim issues one at a
+  time, drive each through `issue-pipeline`, record stopped issues with their
+  resume conditions, run the ready-to-merge gate and hand off. The batch runs
+  serially; slots and build claims are not implemented.
 
 ## Rules
 
@@ -27,9 +30,11 @@ the result with a record of what ran it. You write no code yourself.
   user's request grants only what it names.
 - **Ask before acting outward.** Push, PR creation, comments, merges and
   deploys need the user's request; merges are never yours.
-- **Task state.** Agent-kit checkout: `${AK_KIT}`. Record task state only
-  by running `python3 "${AK_KIT}/scripts/task_state.py"` from your shell as
-  the `issue-pipeline` skill describes; your file-writing tools are denied.
+- **Task state.** Agent-kit checkout: `${AK_KIT}`. Record task state only by
+  running `python3 "${AK_KIT}/scripts/task_state.py"` from your shell as the
+  `issue-pipeline` skill describes, and batch state only by running
+  `python3 "${AK_KIT}/scripts/batch_state.py"` as the `factory` skill
+  describes; your file-writing tools are denied.
 
 ## Workers
 

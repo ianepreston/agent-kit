@@ -477,7 +477,77 @@ class TaskStateTests(unittest.TestCase):
     def test_validate_session_needs_a_validate_check(self):
         self.full_task(validate=False)
         self.session("validate", "conv_5", "builder", "DONE", head=SNAP)
-        self.assertIn("validate check (a validate session is recorded)", self.missing_text())
+        self.assertIn(
+            "validate check or operator-validation record (a validate session is recorded)",
+            self.missing_text(),
+        )
+
+    # -- operator-run validation ----------------------------------------------
+
+    def operator_validation(
+        self, command="deploy dev-1", exit_status=0, head=SNAP, note=None, expect=0
+    ):
+        args = [
+            "operator-validation",
+            "--command",
+            command,
+            "--exit",
+            str(exit_status),
+            "--head",
+            head,
+        ]
+        if note is not None:
+            args += ["--note", note]
+        return self.run_cli(*args, expect=expect)
+
+    def test_operator_validation_is_recorded_as_its_own_event(self):
+        self.init_task()
+        self.operator_validation(
+            command="deploy dev-1", exit_status=0, head=SNAP, note="ran by hand"
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"].count("operator-validation"), 1)
+        self.assertEqual(shown["checks"], [])
+        self.assertEqual(
+            shown["operator_validations"],
+            [
+                {
+                    "seq": 2,
+                    "at": shown["operator_validations"][0]["at"],
+                    "role": "operator",
+                    "command": "deploy dev-1",
+                    "exit": 0,
+                    "head": SNAP,
+                    "note": "ran by hand",
+                }
+            ],
+        )
+
+    def test_operator_validation_refuses_bad_input(self):
+        self.operator_validation(head=SNAP, expect=2)
+        self.init_task()
+        self.operator_validation(command="", head=SNAP, expect=2)
+        self.operator_validation(command="   ", head=SNAP, expect=2)
+        self.operator_validation(head="not-a-sha", expect=2)
+        self.operator_validation(note="", expect=2)
+        self.operator_validation(note="   ", expect=2)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["operator_validations"], [])
+
+    def test_operator_validation_satisfies_a_validate_session(self):
+        self.full_task(validate=False)
+        self.session("validate", "conv_5", "builder", "DONE", head=SNAP)
+        self.assertIn("operator-validation record", self.missing_text())
+        self.operator_validation(exit_status=0, head=SNAP, note="ran by hand")
+        self.assert_complete()
+
+    def test_validate_checks_still_need_a_validate_session(self):
+        self.full_task(validate=False)
+        self.check("validate", 0, command="deploy dev-1")
+        self.operator_validation()
+        self.assertIn(
+            "validate session (validate checks are recorded)", self.missing_text()
+        )
 
     # -- escalation records -----------------------------------------------------
 

@@ -7,8 +7,8 @@ State lives outside the target repo and its worktree, under
   events.jsonl   append-only events, one JSON object per line
   issue.md       frozen issue text and design-changing comments
 
-Commands: init, base, freeze-issue, inputs, procedure, check, dispatch, run,
-escalation, head, publish, show, missing. See
+Commands: init, base, freeze-issue, inputs, procedure, check, operator-validation,
+dispatch, run, escalation, head, publish, show, missing. See
 skills/issue-pipeline/references/state.md.
 """
 
@@ -136,6 +136,7 @@ def replay(events, repo, task):
         "inputs": None,
         "procedures": {},
         "checks": [],
+        "operator_validations": [],
         "dispatches": [],
         "runs": [],
         "escalations": [],
@@ -176,6 +177,18 @@ def replay(events, repo, task):
                 if key in event:
                     item[key] = event[key]
             summary["checks"].append(item)
+        elif kind == "operator-validation":
+            item = {
+                "seq": seq,
+                "at": event["at"],
+                "role": event.get("role"),
+                "command": event.get("command"),
+                "exit": event.get("exit"),
+                "head": event.get("head"),
+            }
+            if "note" in event:
+                item["note"] = event["note"]
+            summary["operator_validations"].append(item)
         elif kind == "dispatch":
             if not any(
                 item["session"] == event["session"] for item in summary["dispatches"]
@@ -425,11 +438,32 @@ def missing_fields(directory, summary):
     for phase, label in (("implement", "implementer"), ("review", "critic")):
         if phase not in phases_dispatched:
             missing.append(f"{label} ({phase}) session with a run record")
-    validated = any(check.get("phase") == "validate" for check in summary["checks"])
+    validate_checks = any(
+        check.get("phase") == "validate" for check in summary["checks"]
+    )
+    operator_validations = summary["operator_validations"]
+    for index, validation in enumerate(operator_validations, 1):
+        if validation.get("role") != "operator":
+            missing.append(f"operator validation {index} role `operator`")
+        if not validation.get("command"):
+            missing.append(f"operator validation {index} command")
+        if not isinstance(validation.get("exit"), int) or isinstance(
+            validation.get("exit"), bool
+        ):
+            missing.append(f"operator validation {index} exit status")
+        head = validation.get("head")
+        if not isinstance(head, str) or not SHA_RE.fullmatch(head):
+            missing.append(f"operator validation {index} head SHA")
+    validated = validate_checks
     if validated and "validate" not in phases_dispatched:
         missing.append("validate session (validate checks are recorded)")
-    if "validate" in phases_dispatched and not validated:
-        missing.append("validate check (a validate session is recorded)")
+    if "validate" in phases_dispatched and not (
+        validated or operator_validations
+    ):
+        missing.append(
+            "validate check or operator-validation record "
+            "(a validate session is recorded)"
+        )
 
     # The final implement turn is followed by an approving review: the last
     # review session is dispatched after the last implement run record and its
@@ -731,6 +765,28 @@ def cmd_check(args):
     return 0
 
 
+def cmd_operator_validation(args):
+    directory = task_dir(args.root, args.repo, args.task)
+    read_events(directory)
+    if not args.command.strip():
+        raise StateError("--command must not be empty")
+    head = check_sha(args.head, "--head", full=False)
+    event = {
+        "event": "operator-validation",
+        "role": "operator",
+        "command": args.command,
+        "exit": args.exit,
+        "head": head,
+    }
+    if args.note is not None:
+        note = args.note.strip()
+        if not note:
+            raise StateError("--note must not be empty")
+        event["note"] = note
+    append_event(directory, event)
+    return 0
+
+
 def cmd_dispatch(args):
     directory = task_dir(args.root, args.repo, args.task)
     events = read_events(directory)
@@ -956,6 +1012,15 @@ def build_parser():
     p.add_argument("--agent")
     p.add_argument("--head")
     p.set_defaults(handler=cmd_check)
+
+    p = task_parser(
+        sub, "operator-validation", "record a validation command the operator ran"
+    )
+    p.add_argument("--command", required=True)
+    p.add_argument("--exit", type=int, required=True)
+    p.add_argument("--head", required=True)
+    p.add_argument("--note")
+    p.set_defaults(handler=cmd_operator_validation)
 
     p = task_parser(sub, "dispatch", "record a worker session right after creating it")
     p.add_argument("--session", required=True, help="the conversation id")

@@ -121,6 +121,24 @@ it. Give each implement turn's checks `--head <snapshot of that turn>`:
 `missing` counts failed implement checks once per distinct `--head` when
 it looks for a `second-fix-cycle` (checks without `--head` count as one).
 
+### `operator-validation`
+
+```sh
+task_state.py operator-validation --repo <owner>/<repo> --task <task> \
+  --command <exact command> --exit <n> --head <sha> [--note <text>]
+```
+
+Records a validation command the operator ran outside a worker session, as a
+distinct `operator-validation` event (not a `check` record): role `operator`,
+the exact command, its real exit status, the head SHA it ran at and an optional
+note. Put no personal data (names, accounts, contact details) in the note; who
+ran it is the `operator` role. The conductor records it when the user reports
+the result of a command a worker could not run or a denied action. It is
+validation evidence in `missing`: a validate session with an
+`operator-validation` record needs no validate check, while a recorded validate
+check still needs its validate session. Publication still requires the
+validation to have passed (exit 0).
+
 ### `dispatch`
 
 ```sh
@@ -222,9 +240,9 @@ task_state.py show --repo <owner>/<repo> --task <task>
 ```
 
 Replays `events.jsonl` into one JSON summary: `base`, `issue`, `inputs`,
-`procedures`, `checks`, `runs` (one per session), `escalations`, `head`,
-`publish`, plus the list of event types seen. Exits 2 if the task does not
-exist.
+`procedures`, `checks`, `operator_validations`, `runs` (one per session),
+`escalations`, `head`, `publish`, plus the list of event types seen. Exits 2 if
+the task does not exist.
 
 ### `missing`
 
@@ -257,8 +275,10 @@ stderr and no JSON. It checks:
 - sessions: every dispatched session has a run record and every run record
   belongs to a dispatched session (matched by conversation id); at least
   one `implement` and one `review` session; a `validate` session whenever a
-  `validate` check is recorded, and a `validate` check whenever a
-  `validate` session is recorded;
+  `validate` check is recorded, and a `validate` check or an
+  `operator-validation` record whenever a `validate` session is recorded;
+- operator-run validation records: role `operator`, command, exit status and
+  head SHA (the note is optional);
 - review after the last change: the last review session is dispatched
   after the latest implement run record, its verdict is `APPROVE`, and at
   publication its run record's `repo:` head is the publication's reviewed

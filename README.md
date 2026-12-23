@@ -28,32 +28,50 @@ Design and order of work: ianepreston/nixos#1491.
   `builder-strong` is the builder role on a Claude tier, and `critic-alt` is
   the critic on `review-alt`, for when the implementer shares the default
   critic's vendor.
-- `skills/<name>/`: orchestration skills. `delegate` (one task, one worker)
-  and `issue-pipeline` (one GitHub issue end to end: intake, worktree,
-  builder, checks, cross-vendor review, fix cycles, validate, publish) are
+- `skills/<name>/`: orchestration skills. `delegate` (one task, one worker),
+  `issue-pipeline` (one GitHub issue end to end: intake, worktree, builder,
+  checks, cross-vendor review, fix cycles, validate, publish) and `factory`
+  (a bounded serial batch of issues looping over `issue-pipeline`) are
   bundled into the conductor through the symlinks
   `agents/conductor/skills/<name>`, so a candidate conductor carries its own
   copies.
 - `skills/delegate/references/manifest.md`: schema version 2 of a repo's
   `.agents/factory.yaml`: phase procedures (including `publish`), the
   check command and timeout, the dev-environment prefix for commits,
-  the validation host, and a `grants` pointer into `AGENTS.md`. Version 1
-  manifests still work for `delegate`.
+  the validation host, a `grants` pointer into `AGENTS.md`, and optional
+  fields `readiness`, `repo`, `publish.account`, `labels.operator_required`
+  and `preflight` for `factory`. Version 1 manifests still work for
+  `delegate`.
 - `skills/issue-pipeline/references/`: publication rules
   (`publishing.md`), review packet and delta-review rules (`review.md`),
   and task state layout and CLI (`state.md`).
+- `skills/factory/references/`: batch state, claims, caps and takeover
+  (`queue.md`), statuses, decision packets, resume and PR-state reconcile
+  (`resume.md`), the ready-to-merge gate and manifest `readiness` conditions
+  (`ready-to-merge.md`), and the retrospective metrics recipe
+  (`retrospective.md`).
 - `install`: preflights every tier the selected agents use, then installs.
   It renders `${AK_KIT}` (this checkout's absolute path) into the
   conductor's prompt so the conductor can run `scripts/task_state.py` from
   any target repo.
 - `scripts/task_state.py`: records issue-pipeline task state (base SHA,
   frozen issue text and sha256, procedures, checks with exit statuses,
-  every dispatched worker session and its run record and verdict,
-  escalations, final head/tree, publication and tree match) in an
-  append-only log under `state/tasks/<owner>/<repo>/<task>/`, with `show`
-  and `missing` subcommands (`missing` also checks that every session has
-  its run record, the last review approved the final change, and each
-  escalation's trigger is on record). `scripts/task_state_test.py` tests it.
+  operator-run validation events with role `operator`, command, exit status,
+  head SHA and optional note, every dispatched worker session and its run
+  record and verdict, escalations, final head/tree, publication and tree
+  match) in an append-only log under `state/tasks/<owner>/<repo>/<task>/`,
+  with `show` and `missing` subcommands (`missing` also checks that every
+  session has its run record, the last review approved the final change, and
+  each escalation's trigger is on record). `scripts/task_state_test.py` tests
+  it.
+- `scripts/batch_state.py`: records serial factory batch state (plan metadata
+  and cap, `issue:<n>` claims and task names, per-issue statuses with resume
+  conditions, supervisor takeover, `gh` PR-state reconcile input,
+  ready-to-merge evidence per head SHA, gate evaluation and completeness
+  check) in an append-only log under `state/batches/<owner>/<repo>/<batch>/`,
+  with `claim`, `stop`, `resume`, `publish`, `done`, `skip`, `takeover`,
+  `pr-state`, `evidence`, `ready`, `show` and `missing` subcommands.
+  `scripts/batch_state_test.py` tests it.
 - `scripts/skill_frontmatter_test.py`: every `SKILL.md` frontmatter must parse
   as strict YAML with string `name` and `description` (pi rejects what
   Claude Code tolerates). `scripts/check` runs it under the dev shell.
@@ -85,6 +103,8 @@ Design and order of work: ianepreston/nixos#1491.
 - `state/installs.jsonl` (git-ignored): one line per install.
 - `state/tasks/<owner>/<repo>/<task>/` (git-ignored): one directory per
   issue-pipeline task, with `events.jsonl` and the frozen `issue.md`.
+- `state/batches/<owner>/<repo>/<batch>/` (git-ignored): one directory per
+  factory batch, with its append-only `events.jsonl`.
 
 ## Running the conductor
 
@@ -92,7 +112,10 @@ Start the conductor in the target repo's own checkout, from that directory:
 its workspace is the base checkout, and only tasks about that repo run there.
 `delegate` handles one task in one worker; `issue-pipeline` takes one issue
 from intake to an open PR (using the repo's manifest for commands, hosts and
-procedures, and recording state under agent-kit's `state/tasks/`). Workers
+procedures, and recording state under agent-kit's `state/tasks/`); `factory`
+supervises a bounded serial batch of issues, claiming and driving one issue at
+a time through `issue-pipeline`, recording stopped statuses and resume
+conditions in `state/batches/`. Workers
 are child sessions that run in that directory, in worktrees under
 `<checkout>/.worktrees/<task>`. The target repo should git-ignore
 `.worktrees/`; when it does not, the directory shows as untracked in the base
