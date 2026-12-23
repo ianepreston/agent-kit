@@ -472,8 +472,10 @@ grants, and reports with `role: validate` and `DONE` or `BLOCKED`.
      the user with the exact command and what they need to run or grant.
      Never work around it: do not reword the command, retry with another
      worker, harness, key or transport, or run the denied action yourself.
-     If the user runs it and reports the result, record it and continue
-     only if it passed.
+     If the user runs it and reports the result, record it with
+     `task_state.py operator-validation`
+     ([state](references/state.md#operator-validation)) and continue only if
+     it passed.
    - **Validation ran and failed**: step 5.
 5. Any failed or degraded validation, host error and activation error stops
    the pipeline: report it and ask; do not retry, roll back or publish. A
