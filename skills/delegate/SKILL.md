@@ -1,6 +1,7 @@
 ---
 name: delegate
-description: Hand one task to one agent-kit worker and bring back its report with a record of what it ran on: a review or second opinion of a PR, branch or diff (critic), a read-only question about a codebase (scout), or one bounded implementation (builder, escalating to builder-strong). Use when the conductor is asked for a second opinion, an independent review, an exploration, or one small change done by a worker; not for implementing a whole issue end to end or running a batch.
+description: >-
+  Hand one task to one agent-kit worker and bring back its report with a record of what it ran on: a review or second opinion of a PR, branch or diff (critic), a read-only question about a codebase (scout), or one bounded implementation (builder, escalating to builder-strong). Use when the conductor is asked for a second opinion, an independent review, an exploration, or one small change done by a worker; not for implementing a whole issue end to end or running a batch.
 ---
 
 # Delegate one task

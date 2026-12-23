@@ -1,6 +1,7 @@
 ---
 name: issue-pipeline
-description: Take one GitHub issue in the target repo from intake to an open PR: freeze the issue text and design-changing comments, make a worktree off origin/<default>, dispatch builder on the repo's implement phase, record the repo's check, review cross-vendor with a critic, handle fix cycles and escalation to builder-strong, run the validate phase under the repo's grant, publish and verify the published tree. Use when asked to implement or resolve one GitHub issue end to end; not for a single review, exploration or bounded change (delegate) or a batch (factory).
+description: >-
+  Take one GitHub issue in the target repo from intake to an open PR: freeze the issue text and design-changing comments, make a worktree off origin/<default>, dispatch builder on the repo's implement phase, record the repo's check, review cross-vendor with a critic, handle fix cycles and escalation to builder-strong, run the validate phase under the repo's grant, publish and verify the published tree. Use when asked to implement or resolve one GitHub issue end to end; not for a single review, exploration or bounded change (delegate) or a batch (factory).
 ---
 
 # issue-pipeline: one issue to an open PR
