@@ -16,16 +16,16 @@ commits, pushes or PRs.
    `install` and `scripts/check`, and the `.agents/factory.yaml` shape check.
 2. If the change touches `flake.nix` or `flake.lock`, also run
    `nix flake check` under the same timeout and record its exit status.
+3. Run `./install --dry-run` (tier preflight) from the worktree in the
+   foreground and record its exit status. It checks every tier in use and
+   writes nothing in the kit checkout.
 
 ## Not part of validation
 
-- `./install --dry-run` is **not** run in validation. `install` executes
-  `mkdir -p "$kit/state"` before its dry-run branch, so even `--dry-run`
-  writes into the kit checkout (it creates `state/`; it appends nothing to
-  `state/installs.jsonl` and runs no `omnigent agent add`). Validation edits
-  nothing in the repo or kit checkout. A real `./install` (with or without
-  `--suffix`) changes the live Omnigent server and is never part of
-  validation; it runs only when the user names it for that task.
+- A real `./install` (without `--dry-run`, with or without `--suffix`)
+  changes the live Omnigent server and is never part of validation; it runs
+  only when the user names it for that task. Validation edits nothing in the
+  repo or kit checkout.
 - There is no host to preflight or activate. If the change needs live server
   validation, report `BLOCKED` and the user action required instead of
   performing it.
