@@ -77,9 +77,11 @@ fetched `origin/<default>`, do that before review, checks and validation
 (the affected review, check and validation evidence must be for the final
 tree). Never rewrite a commit that is already published.
 
-## Check the push channel, then push
+## Check the SSH channel
 
-Before **any** push, check that an operator-opened SSH master to GitHub is
+Before the first `git fetch` when `origin` is an SSH remote on
+`github.com` ([hub step 2.1](../SKILL.md#2-worktree-and-procedures)), and
+before **any** push, check that an operator-opened SSH master to GitHub is
 live:
 
 ```sh
@@ -89,9 +91,11 @@ ssh -o BatchMode=yes -O check git@github.com
 Inspect the exit status. If it is non-zero (no master open), stop and ask
 the operator to open one in their terminal. Never fall back to another key,
 another SSH option, HTTPS/token transport, another host or another
-approach. Do not retry a denied or failed push some other way.
+approach. Do not retry a denied or failed fetch or push some other way.
 
-Then push the non-default task branch, foreground, no force:
+## Push
+
+Push the non-default task branch, foreground, no force:
 
 ```sh
 git -C <worktree> push origin HEAD:refs/heads/<branch>

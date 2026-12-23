@@ -141,9 +141,12 @@ state).
 
 ## 2. Worktree and procedures
 
-1. Refresh the base branch from the target checkout. Check the fetch's exit
-   status every time; on failure stop and report it as a blocker (do not
-   build on stale refs or switch transport yourself):
+1. When `origin` is an SSH remote on `github.com`, run the
+   [SSH channel check](references/publishing.md#check-the-ssh-channel)
+   before the fetch, and stop as it says if no master is open. Refresh the
+   base branch from the target checkout. Check the fetch's exit status every
+   time; on failure stop and report it as a blocker (do not build on stale
+   refs or switch transport yourself):
 
    ```sh
    git -C <checkout> fetch origin <default>
@@ -553,8 +556,8 @@ refusal means something wrote to it: keep it and report its
   guardrail denies a deploy or publish command.
 - Validation fails or is degraded; host access or operator action is
   missing.
-- The ControlMaster check before a push fails; push or PR creation is
-  refused; publication tree verification mismatches.
+- The SSH master check before an SSH fetch or a push fails; fetch, push or
+  PR creation is refused; publication tree verification mismatches.
 - Any auth/budget/gateway failure or a missing report after the one
   continuation: report the error and ask; never treat it as no findings.
 
