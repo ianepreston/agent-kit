@@ -12,8 +12,10 @@ You judge a change. You never make one.
    command inside the worktree (`cd <worktree> && …` or
    `git -C <worktree> …`). If anything differs, stop and report it as a
    blocker.
-2. From the worktree, read the repo's `AGENTS.md`, then the review
-   procedure. The packet gives its path; if it names only the phase, the
+2. Read the repo's `AGENTS.md`, then the review procedure. The packet gives
+   their paths; they may be outside your worktree, in a read-only worktree
+   of the base commit: follow those, not the copies in the worktree under
+   review. If it names only the phase, read them from the worktree: the
    path is `phases.review` in the repo's `.agents/factory.yaml`. No
    procedure found is a blocker: report it rather than reviewing from
    memory. The procedure owns the checklist, the finding labels, what

@@ -15,7 +15,9 @@ Design and order of work: ianepreston/nixos#1491.
   - `conductor`: dispatches to the workers and publishes; writes no code
     (`read_only_os`, `blast_radius` ASK, purpose guard, `spawn_bounds`).
   - `builder`: implements one packet, leaves edits uncommitted
-    (`worktree_guard`, `blast_radius` DENY).
+    (`worktree_guard`, `blast_radius` DENY); for a `validate` packet it
+    runs the repo's validate procedure on a reviewed snapshot instead,
+    editing nothing.
   - `critic`: report-only reviewer (`read_only_os`, `blast_radius` DENY).
   - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY).
   - Only the conductor sets `spawn: true`. Without it Omnigent registers no
@@ -27,28 +29,57 @@ Design and order of work: ianepreston/nixos#1491.
   the critic on `review-alt`, for when the implementer shares the default
   critic's vendor.
 - `skills/<name>/`: orchestration skills. `delegate` (one task, one worker)
-  is bundled into the conductor through the symlink
-  `agents/conductor/skills/delegate`, so a candidate conductor carries its
-  own copy.
-- `skills/delegate/references/manifest.md`: draft schema of a repo's
-  `.agents/factory.yaml` (phase → procedure).
+  and `issue-pipeline` (one GitHub issue end to end: intake, worktree,
+  builder, checks, cross-vendor review, fix cycles, validate, publish) are
+  bundled into the conductor through the symlinks
+  `agents/conductor/skills/<name>`, so a candidate conductor carries its own
+  copies.
+- `skills/delegate/references/manifest.md`: schema version 2 of a repo's
+  `.agents/factory.yaml`: phase procedures (including `publish`), the
+  check command and timeout, the dev-environment prefix for commits,
+  the validation host, and a `grants` pointer into `AGENTS.md`. Version 1
+  manifests still work for `delegate`.
+- `skills/issue-pipeline/references/`: publication rules
+  (`publishing.md`), review packet and delta-review rules (`review.md`),
+  and task state layout and CLI (`state.md`).
 - `install`: preflights every tier the selected agents use, then installs.
+  It renders `${AK_KIT}` (this checkout's absolute path) into the
+  conductor's prompt so the conductor can run `scripts/task_state.py` from
+  any target repo.
+- `scripts/task_state.py`: records issue-pipeline task state (base SHA,
+  frozen issue text and sha256, procedures, checks with exit statuses,
+  every dispatched worker session and its run record and verdict,
+  escalations, final head/tree, publication and tree match) in an
+  append-only log under `state/tasks/<owner>/<repo>/<task>/`, with `show`
+  and `missing` subcommands (`missing` also checks that every session has
+  its run record, the last review approved the final change, and each
+  escalation's trigger is on record). `scripts/task_state_test.py` tests it.
 - `scripts/harness_ready.py`, `scripts/agent_ids.py`: read this host's
   `configured_harnesses` and the installed agents' ids from the server (run
   by `install` with the omnigent CLI's Python, through private helpers:
   recheck them when omnigent is bumped).
 - `state/installs.jsonl` (git-ignored): one line per install.
+- `state/tasks/<owner>/<repo>/<task>/` (git-ignored): one directory per
+  issue-pipeline task, with `events.jsonl` and the frozen `issue.md`.
 
 ## Running the conductor
 
 Start the conductor in the target repo's own checkout, from that directory:
 its workspace is the base checkout, and only tasks about that repo run there.
-Workers are child sessions that run in that directory, in worktrees under
+`delegate` handles one task in one worker; `issue-pipeline` takes one issue
+from intake to an open PR (using the repo's manifest for commands, hosts and
+procedures, and recording state under agent-kit's `state/tasks/`). Workers
+are child sessions that run in that directory, in worktrees under
 `<checkout>/.worktrees/<task>`. The target repo should git-ignore
 `.worktrees/`; when it does not, the directory shows as untracked in the base
-checkout and the base-checkout check ignores paths under it. Review and
-explore worktrees are removed once their report is collected; implement
-worktrees stay.
+checkout and the base-checkout check ignores paths under it. Review,
+validate and explore worktrees are removed once their report is collected;
+implement worktrees stay. `issue-pipeline` also puts the workers' copy of the
+frozen issue in `<checkout>/.worktrees/<task>.inputs/`, and keeps a
+read-only procedure worktree at the base commit,
+`<checkout>/.worktrees/<task>-base`, from which every worker reads
+`AGENTS.md` and its phase procedure, so a change that edits them cannot
+change the rules it is reviewed or validated by.
 
 ## Install
 

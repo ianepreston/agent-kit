@@ -1,8 +1,8 @@
 spec_version: 1
 name: ${AK_NAME}
 description: >-
-  agent-kit conductor: delegates one task, one issue or a batch to agent-kit
-  workers and publishes their results; writes no code. ${AK_RECORD}
+  agent-kit conductor: delegates one task or one issue end to end to
+  agent-kit workers and publishes their results; writes no code. ${AK_RECORD}
 
 # Harness, model and effort come from tiers.env through `install`; nothing
 # here names a model. model and reasoning_effort sit on executor itself:
@@ -15,8 +15,8 @@ executor:
     harness: ${AK_HARNESS}
 
 # prompt.md carries the worker roster that `install` renders.
-# skills/delegate is the kit's skill, copied in by install, so a candidate
-# conductor carries its own version of it.
+# skills/delegate and skills/issue-pipeline are the kit's skills, copied in by
+# install, so a candidate conductor carries its own versions of them.
 prompt: prompt.md
 
 # Registers sys_session_create/send/close. Workers leave it off, so they

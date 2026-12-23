@@ -232,7 +232,7 @@ for agent in "${ordered[@]}"; do
   export AK_NAME=$name AK_SUFFIX=${suffix:+-$suffix} AK_ROLE=$role AK_TIER=$tier \
     AK_HARNESS=${tiers[${v}_HARNESS]} AK_MODEL=${tiers[${v}_MODEL]} \
     AK_EFFORT=${tiers[${v}_EFFORT]} AK_VENDOR=${tiers[${v}_VENDOR]} \
-    AK_RECORD=$record AK_ROSTER=$roster
+    AK_RECORD=$record AK_ROSTER=$roster AK_KIT=$kit
   render "$stage/config.yaml" strict
   [[ -f $stage/prompt.md ]] && render "$stage/prompt.md" loose
   omnigent agent add "$stage"
