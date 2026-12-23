@@ -54,6 +54,9 @@ Design and order of work: ianepreston/nixos#1491.
   and `missing` subcommands (`missing` also checks that every session has
   its run record, the last review approved the final change, and each
   escalation's trigger is on record). `scripts/task_state_test.py` tests it.
+- `scripts/skill_frontmatter_test.py`: every `SKILL.md` frontmatter must parse
+  as strict YAML with string `name` and `description` (pi rejects what
+  Claude Code tolerates). Run it with the omnigent CLI's python (has PyYAML).
 - `scripts/harness_ready.py`, `scripts/agent_ids.py`: read this host's
   `configured_harnesses` and the installed agents' ids from the server (run
   by `install` with the omnigent CLI's Python, through private helpers:
