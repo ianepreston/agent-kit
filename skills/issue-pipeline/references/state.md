@@ -108,18 +108,25 @@ worktree at the base commit.
 ```sh
 task_state.py check --repo <owner>/<repo> --task <task> \
   [--phase implement|review|validate|publish] --command <exact command> \
-  (--exit <n> | --deferred <reason>) \
+  (--exit <n> | --deferred <reason>) [--expect <m>] \
   [--timeout <seconds>] [--agent <role>] [--head <sha>]
 ```
 
-Records one check command with its real exit status, or with
-`--deferred <reason>` for a `checks: <command> => deferred: <reason>` line
-(a check not run; it is not a pass). Record every check a worker reports in
-its `FACTORY-REPORT` and every check the conductor runs (for example
-`git diff --check` at publish). A timeout (124) is a failed check; record
-it. Give each implement turn's checks `--head <snapshot of that turn>`:
-`missing` counts failed implement checks once per distinct `--head` when
-it looks for a `second-fix-cycle` (checks without `--head` count as one).
+Records one check command with its real exit status, an expected passing exit
+status (`--expect`, default 0), and the derived `passed` flag (the exit
+status equals the expected status). Pass `--expect <m>` when the worker's
+`checks:` line has the `(expected <m>)` suffix for a check whose passing exit
+status is nonzero; a check whose exit matches its expected status passes and
+one that differs fails. Or record `--deferred <reason>` for a
+`checks: <command> => deferred: <reason>` line (a check not run; it is not a
+pass and cannot take `--expect`). Record every check a worker reports in its
+`FACTORY-REPORT` and every check the conductor runs (for example
+`git diff --check` at publish). A timeout (124) is a failed check unless 124
+is its expected status; record it. Give each implement turn's checks `--head
+<snapshot of that turn>`: `missing` counts failed implement checks once per
+distinct `--head` when it looks for a `second-fix-cycle` (checks without
+`--head` count as one). Records written without `expected` replay with an
+expected status of 0.
 
 ### `operator-validation`
 
@@ -268,7 +275,7 @@ stderr and no JSON. It checks:
 - `implement` and `review` procedure paths with the repo commit they were
   read at (and any recorded `validate`/`publish` procedure has both);
 - at least one check with a command and exit status, and every check has an
-  exit status or a deferral reason;
+  exit status or a deferral reason (a deferred check has `passed: false`);
 - every run record has all `AGENT-KIT-RUN` fields, `resolved` harness,
   model and effort, a phase, a verdict valid for that phase, and a
   parseable `escalations` field;
@@ -290,7 +297,8 @@ stderr and no JSON. It checks:
 - each escalation's trigger is shown by what was recorded before it:
   - `blocking-finding`: a review session dispatched before it whose
     verdict is `REQUEST_CHANGES`;
-  - `check-failing`: a failed (nonzero exit) implement check;
+  - `check-failing`: a failed (not `passed`: exit status differs from its
+    expected status) implement check;
   - `second-fix-cycle`: at least two fix-cycle triggers, counting each
     `REQUEST_CHANGES` review session and each distinct `--head` among
     failed implement checks;

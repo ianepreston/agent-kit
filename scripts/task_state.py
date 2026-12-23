@@ -168,6 +168,7 @@ def replay(events, repo, task):
             for key in (
                 "command",
                 "exit",
+                "expected",
                 "deferred",
                 "phase",
                 "timeout",
@@ -176,6 +177,12 @@ def replay(events, repo, task):
             ):
                 if key in event:
                     item[key] = event[key]
+            if event.get("exit") is None or "deferred" in event:
+                item["passed"] = False
+            else:
+                expected = event.get("expected", 0)
+                item["expected"] = expected
+                item["passed"] = event["exit"] == expected
             summary["checks"].append(item)
         elif kind == "operator-validation":
             item = {
@@ -533,8 +540,8 @@ def missing_fields(directory, summary):
             for check in summary["checks"]
             if check["seq"] < before
             and check.get("phase") in (None, "implement")
-            and isinstance(check.get("exit"), int)
-            and check["exit"] != 0
+            and check.get("exit") is not None
+            and check.get("passed") is False
         }
         trigger = escalation["trigger"]
         if trigger == "blocking-finding" and not blocking_reviews:
@@ -744,11 +751,17 @@ def cmd_check(args):
         raise StateError("--command must not be empty")
     event = {"event": "check", "command": args.command}
     if args.deferred is not None:
+        if args.expect is not None:
+            raise StateError("--expect cannot be used with --deferred")
         if not args.deferred.strip():
             raise StateError("--deferred needs a reason")
         event["deferred"] = args.deferred.strip()
+        event["passed"] = False
     else:
+        expected = 0 if args.expect is None else args.expect
         event["exit"] = args.exit
+        event["expected"] = expected
+        event["passed"] = args.exit == expected
     if args.phase:
         if args.phase not in PHASES:
             raise StateError(f"--phase must be one of {', '.join(PHASES)}")
@@ -1007,6 +1020,11 @@ def build_parser():
     result = p.add_mutually_exclusive_group(required=True)
     result.add_argument("--exit", type=int, help="the real exit status")
     result.add_argument("--deferred", metavar="REASON", help="a check not run")
+    p.add_argument(
+        "--expect",
+        type=int,
+        help="exit status at which the check passes (default: 0)",
+    )
     p.add_argument("--phase")
     p.add_argument("--timeout", type=int)
     p.add_argument("--agent")

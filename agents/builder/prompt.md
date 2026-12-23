@@ -42,9 +42,9 @@ reviewed change instead of implementing one:
   step) is a blocker to report, not a step to run.
 - Make no repo edits: no file changes, commits, pushes or PRs. Report
   anything that needs a fix instead of fixing it.
-- Report as below, with each validation command's real exit status (or
-  `deferred: <reason>`) in `checks:`, the evidence the procedure asks for,
-  and `role: validate`.
+- Report as below, with each validation command's real exit status (and
+  `(expected <m>)` when it passes at a nonzero status, or `deferred: <reason>`)
+  in `checks:`, the evidence the procedure asks for, and `role: validate`.
 
 ## Rules
 
@@ -64,7 +64,8 @@ reviewed change instead of implementing one:
   are denied), and no new agent sessions. If a step needs one, stop and say
   so.
 - **Checks.** Run the checks the packet lists, in the foreground, and record
-  each command's real exit status (never piped into `head` or `tail`).
+  each command's real exit status (with `(expected <m>)` when it passes at a
+  nonzero status; never piped into `head` or `tail`).
 - **Stop, don't guess.** An unresolved design choice, missing access or a
   denied command is a blocker to report, with the exact command and what you
   need; do not work around a denial.
@@ -81,7 +82,7 @@ FACTORY-REPORT
 role: implement
 head: <commit SHA you end on, or exactly `none` for uncommitted edits>
 pr: none
-checks: <command> => exit <n>   (a `checks:` line per command run, or one `checks: none`)
+checks: <command> => exit <n> [ (expected <m>) ]   (a `checks:` line per command run, or one `checks: none`)
 verdict: DONE|BLOCKED
 still-running: none | <what, where its result appears>
 END-FACTORY-REPORT

@@ -27,8 +27,10 @@ and reports no personal data.
 - **Verdicts**: per task, take the **latest** `run` record per worker session
   (later `run` events replace earlier ones for the same session) and count
   `(phase, verdict)` pairs; count `escalation` triggers, validation outcomes
-  (`check --phase validate` exits/deferrals and `operator-validation`
-  exits), publication tree matches and run-record `mismatch` entries.
+  (`check --phase validate` counted by its recorded `passed`, or for a record
+  without one by `exit` equal to `expected` (default 0), deferrals as
+  deferred; `operator-validation` by exit 0), publication tree matches and
+  run-record `mismatch` entries.
 - **Cost**: from the same latest run record per session, parse the `usage`
   field (`<model>=$<cost>` or
   `<model>=unpriced (<total> tokens: <in> in, <out> out, <cache> cache read)`).
@@ -167,7 +169,7 @@ for n, task in sorted(tasks.items()):
         elif kind == "check" and e.get("phase") == "validate":
             if e.get("deferred"):
                 validation["deferred"] += 1
-            elif e.get("exit") == 0:
+            elif e.get("passed", e.get("exit") == e.get("expected", 0)):
                 validation["passed"] += 1
             else:
                 validation["failed"] += 1

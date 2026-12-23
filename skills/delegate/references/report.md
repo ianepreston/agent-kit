@@ -10,7 +10,7 @@ FACTORY-REPORT
 role: implement|review|validate|explore
 head: <sha or none>
 pr: <url or none>
-checks: <command> => exit <n>
+checks: <command> => exit <n> [ (expected <m>) ]
 verdict: APPROVE|REQUEST_CHANGES|DONE|BLOCKED
 still-running: none | <what, where its result appears>
 END-FACTORY-REPORT
@@ -18,7 +18,9 @@ END-FACTORY-REPORT
 
 - Every field is required, one `key: value` per line. `checks` repeats: one
   `checks:` line per command, `checks: <command> => exit <n>` with the real
-  exit status or `checks: <command> => deferred: <reason>` for a check not
+  exit status, `checks: <command> => exit <n> (expected <m>)` when the check
+  passes at a nonzero exit status `<m>` (without the suffix the expected
+  status is 0), or `checks: <command> => deferred: <reason>` for a check not
   run; a single `checks: none` when none ran.
 - `head`: a bare commit SHA or exactly `none`, nothing after it. The commit
   the work ends on; a reviewer gives the head SHA its packet names, never

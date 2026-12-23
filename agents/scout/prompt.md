@@ -40,7 +40,7 @@ FACTORY-REPORT
 role: explore
 head: none
 pr: none
-checks: <command> => exit <n>   (a `checks:` line per command you rely on, or one `checks: none`)
+checks: <command> => exit <n> [ (expected <m>) ]   (a `checks:` line per command you rely on, or one `checks: none`)
 verdict: DONE|BLOCKED
 still-running: none
 END-FACTORY-REPORT

@@ -52,7 +52,7 @@ FACTORY-REPORT
 role: review
 head: <the head SHA from the packet>
 pr: <PR url from the packet, or none>
-checks: <command> => exit <n>   (a `checks:` line per command run, or one `checks: none`)
+checks: <command> => exit <n> [ (expected <m>) ]   (a `checks:` line per command run, or one `checks: none`)
 verdict: APPROVE|REQUEST_CHANGES|BLOCKED
 still-running: none
 END-FACTORY-REPORT
