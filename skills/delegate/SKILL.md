@@ -152,26 +152,69 @@ yourself (you write no code), treat that worker turn as a failure, and
 record `changed (<paths>)` in the run record's `base-checkout` field;
 otherwise record `unchanged`.
 
-**Wait for the turn.** A worker finishes by waking you with a sub-agent
-completion notice and putting its final message in the inbox: the
-completion notice and `sys_read_inbox` are the primary signal. Use
-`sys_timer_set` only as a fallback for a notice that does not arrive.
+### Wait for the turn
 
-1. After sending the packet, set one fallback timer for the first check at
+This rule covers every worker turn: the packet, a correction, a
+continuation. A worker finishes by waking you with a sub-agent completion
+notice and putting its final message in the inbox: the completion notice
+and `sys_read_inbox` are the primary signal. Use `sys_timer_set` only as a
+fallback for a notice that does not arrive.
+
+A turn has ended only on one of:
+
+- A sub-agent completion notice followed by `sys_read_inbox` returning that
+  worker's result.
+- At a timer check, `idle` status corroborated by
+  `sys_session_get_history`: the history's last item is an assistant
+  message, and it follows the most recent send (packet, correction or
+  continuation). An assistant message followed by a tool call or tool
+  result does not count.
+- `failed` status, or `idle` with an explicit error after the most recent
+  send that the worker did not carry on past: no assistant message and no
+  tool call by the worker comes after the error. Items that only report on
+  the error, such as its tool result or a harness notification, are not the
+  worker carrying on. A denied or refused tool call is an explicit error:
+  on opencode-native a policy denial ends the worker's turn with no final
+  message. An error before the most recent send belongs to an earlier turn
+  and does not count.
+- `idle` past the stall threshold: at two timer checks in a row the status
+  is `idle`, the history has no item newer than at the previous check, and
+  `last_activity_at` is more than 10 minutes old. Tell the user it has gone
+  quiet and what its history last shows, and treat the turn as ended so
+  step 6 can send its one continuation.
+
+Any other `idle` (for example the send, or a tool call or a tool result
+with no error, as the history's last item) is not finished: reschedule as
+for `running`.
+
+A child's status alone is not a finished signal. The issue that added this
+rule saw an opencode-native child report `idle` with only its packet in
+history while it was still mid-turn; it is not known whether `claude-sdk`
+children do the same, so this rule applies to every harness.
+
+1. After sending a turn, set one fallback timer for the first check at
    about 10 minutes: `sys_timer_set(seconds=600, note=<conversation_id>)`.
    Timers of 2 minutes or more in a top-level session are saved on the
    server when it supports that; shorter timers, and timers in sub-agents
    or side chats, live only in runner memory. Check `durable` in the
    result. When it is `false`, the timer is lost on a runner restart:
    still rely on the completion notice and `sys_read_inbox`, and on the
-   user's next turn or any later wake-up, check the worker's status before
-   assuming it is still running. Do not use a repeating timer.
+   user's next turn or any later wake-up, run the status-and-history check
+   from step 2 before assuming it is still running. Do not use a repeating
+   timer.
 2. When a completion notice arrives, call `sys_read_inbox`, then
    `sys_timer_cancel`, run the base-checkout check for that turn, and go to
    step 6. When the timer fires, drain `sys_read_inbox` first, then
-   `sys_session_get_info(session_id=…)`:
-   - `idle` or failed: `sys_timer_cancel`, run the base-checkout check for
-     that turn, and go to step 6.
+   `sys_session_get_info(session_id=…)`, and for `idle` also
+   `sys_session_get_history(conversation_id=…)`:
+   - Ended by the rule above (`idle` with an assistant message as the last
+     item after the latest send, `failed`, `idle` with an explicit error
+     such as a denied call after the latest send and no assistant message
+     or tool call by the worker after it, or `idle` past the stall
+     threshold): `sys_timer_cancel`, run the base-checkout check for that
+     turn, and go to step 6.
+   - Any other `idle`: not finished. Note the history's last item for the
+     next check and reschedule as for `running`.
    - `running` with pending requests (`pending_elicitations` or an
      approval): tell the user what it is waiting for. Answer them only if
      the packet already covers them; otherwise ask the user.
@@ -201,18 +244,21 @@ whole.
   **same** child (`sys_session_send(session_id=<conversation_id>,
   args={input: <correction>, purpose: <same purpose>})`) so it keeps its
   context; do not start a new session. The correction must say that the new
-  FACTORY-REPORT replaces the earlier one. Wait as in step 5.
+  FACTORY-REPORT replaces the earlier one. Wait as in
+  [Wait for the turn](#wait-for-the-turn).
   Record each correction in `corrections` ([run record
   format](references/report.md#run-record)). Send at most two corrections
   per worker session; if a second correction still leaves a packet error,
   stop and report to the user.
-- **Missing or incomplete**: continue the **same** child once
-  (`sys_session_send(session_id=<conversation_id>, args={input:
-  <continuation>, purpose: <same purpose>})`, then wait as in step 5),
-  asking it to end its turn with its FACTORY-REPORT. On opencode-native a
-  policy denial ends the worker's turn with no final message; this
-  continuation is what recovers it. Quote the denied call from the history
-  in your report.
+- **Missing or incomplete**: send this continuation only after a turn has
+  actually ended by [Wait for the turn](#wait-for-the-turn); any other
+  `idle` is still running and is waited on, not continued. Continue the
+  **same** child once (`sys_session_send(session_id=<conversation_id>,
+  args={input: <continuation>, purpose: <same purpose>})`, then wait as in
+  [Wait for the turn](#wait-for-the-turn)), asking it to end its turn with
+  its FACTORY-REPORT. On opencode-native a policy denial ends the worker's
+  turn with no final message; this continuation is what recovers it. Quote
+  the denied call from the history in your report.
 - **Still missing**: the task failed; say so. Never treat a failed or
   silent worker as "no findings".
 
