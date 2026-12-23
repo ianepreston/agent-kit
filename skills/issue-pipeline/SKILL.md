@@ -292,25 +292,33 @@ worktree, can fix a failure in the same turn, and reports each command's
 real exit status; you are the read-only conductor and would add only a
 second long run. The packet still names the exact command and timeout.
 Record every check in every worker report (and any check you run, such as
-`git diff --check`) as it is collected:
+`git diff --check`) as it is collected. Pass `--expect <m>` when the
+reported `checks:` line has `(expected <m>)`:
 
 ```sh
 python3 "<kit>/scripts/task_state.py" check --repo <owner>/<repo> \
   --task <task> --phase implement --command '<command>' --exit <n> \
-  [--timeout <s>] [--agent <role>] --head <snapshot>
+  [--expect <m>] [--timeout <s>] [--agent <role>] --head <snapshot>
 ```
+
+Pass `--expect <m>` when the reported `checks:` line carries
+`(expected <m>)`; without it the expected status is 0. The record stores the
+expected status alongside the real exit status and derives `passed` from
+whether they match.
 
 For an implement turn, `--head` is the snapshot of the worktree after that
 turn (take it per step 4.1 as soon as the report is collected), so failed
 checks from different fix turns stay distinguishable.
 
 A check reported as `deferred: <reason>` is recorded with
-`--deferred '<reason>'` instead of `--exit`; it is not a pass. A nonzero
-exit or timeout (124) is a failed check. A failed check blocks review: go
-to step 5. A deferred manifest check also blocks review unless the user
-accepts the deferral. If the manifest check is missing from the
-implementer's report, ask the same child once for it per `delegate`; if
-still missing, stop and ask.
+`--deferred '<reason>'` instead of `--exit`; it is not a pass and cannot
+take `--expect`. A check whose exit status differs from its expected status,
+or a timeout (124), is a failed check. A passing check whose expected status
+is nonzero is not a failure. A failed check blocks review: go to step 5. A
+deferred manifest check also blocks review unless the user accepts the
+deferral. If the manifest check is missing from the implementer's report,
+ask the same child once for it per `delegate`; if still missing, stop and
+ask.
 
 ## 4. Review
 

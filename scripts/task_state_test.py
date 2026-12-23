@@ -140,8 +140,10 @@ class TaskStateTests(unittest.TestCase):
         self.dispatch(session, agent, phase)
         self.record(session, agent, verdict, **block)
 
-    def check(self, phase, exit_status, head=None, command="cargo test"):
+    def check(self, phase, exit_status, head=None, command="cargo test", expected=None):
         args = ["--phase", phase, "--command", command, "--exit", str(exit_status)]
+        if expected is not None:
+            args += ["--expect", str(expected)]
         if head:
             args += ["--head", head]
         self.run_cli("check", *args)
@@ -821,6 +823,153 @@ class TaskStateTests(unittest.TestCase):
         self.run_cli("check", "--command", "make test", "--deferred", "not run")
         missing = json.loads(self.run_cli("missing", expect=1).stdout)["missing"]
         self.assertIn("check command and exit status", missing)
+
+    def test_check_records_expected_and_passed(self):
+        self.init_task()
+        self.check("implement", 1, command="false")
+        self.check("implement", 1, command="git diff --quiet", expected=1)
+        self.check("implement", 0, command="grep -q needle", expected=1)
+        self.check("implement", 0, command="true", expected=0)
+        self.run_cli(
+            "check", "--command", "make deploy", "--deferred", "no host reachable"
+        )
+        shown = json.loads(self.run_cli("show").stdout)["checks"]
+        self.assertEqual(
+            [
+                (check["exit"], check["expected"], check["passed"])
+                for check in shown[:4]
+            ],
+            [
+                (1, 0, False),
+                (1, 1, True),
+                (0, 1, False),
+                (0, 0, True),
+            ],
+        )
+        self.assertFalse(shown[4]["passed"])
+        self.assertNotIn("exit", shown[4])
+        self.assertNotIn("expected", shown[4])
+        events = [
+            json.loads(line)
+            for line in (
+                self.root / "owner" / "repo" / TASK / "events.jsonl"
+            ).read_text(encoding="utf-8").splitlines()
+        ]
+        checks = [event for event in events if event["event"] == "check"]
+        self.assertEqual(checks[1]["exit"], 1)
+        self.assertEqual(checks[1]["expected"], 1)
+        self.assertTrue(checks[1]["passed"])
+        self.assertEqual(checks[2]["expected"], 1)
+        self.assertFalse(checks[2]["passed"])
+        self.assertFalse(checks[4]["passed"])
+
+    def test_expect_with_deferred_is_refused(self):
+        self.init_task()
+        self.run_cli(
+            "check",
+            "--command",
+            "make test",
+            "--deferred",
+            "not run",
+            "--expect",
+            "1",
+            expect=2,
+        )
+        self.run_cli("check", "--command", "make test", "--expect", "1", expect=2)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["checks"], [])
+
+    def test_check_failing_trigger_uses_passed(self):
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.check("implement", 1, expected=1)
+        self.escalate("check-failing")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: check-failing",
+        )
+        self.check("implement", 0)
+        self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
+        self.finish()
+        self.assertIn(
+            "check-failing needs a failed implement check recorded before it",
+            self.missing_text(),
+        )
+
+    def test_check_failing_trigger_counts_exit_not_matching_expected(self):
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.check("implement", 1, expected=2)
+        self.escalate("check-failing")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: check-failing",
+        )
+        self.check("implement", 0)
+        self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
+        self.finish()
+        self.assert_complete()
+
+    def test_old_check_records_without_expected_replay(self):
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        log = self.root / "owner" / "repo" / TASK / "events.jsonl"
+        with log.open("a", encoding="utf-8") as handle:
+            for record in (
+                {
+                    "at": "2026-01-01T00:00:00Z",
+                    "event": "check",
+                    "command": "old passing check",
+                    "exit": 0,
+                    "phase": "implement",
+                },
+                {
+                    "at": "2026-01-01T00:00:01Z",
+                    "event": "check",
+                    "command": "old failing check",
+                    "exit": 1,
+                    "phase": "implement",
+                },
+                {
+                    "at": "2026-01-01T00:00:02Z",
+                    "event": "check",
+                    "command": "old deferred check",
+                    "deferred": "no host",
+                    "phase": "implement",
+                },
+            ):
+                handle.write(json.dumps(record) + "\n")
+        shown = json.loads(self.run_cli("show").stdout)["checks"]
+        self.assertEqual(
+            [
+                (check["command"], check.get("expected"), check["passed"])
+                for check in shown[:3]
+            ],
+            [
+                ("old passing check", 0, True),
+                ("old failing check", 0, False),
+                ("old deferred check", None, False),
+            ],
+        )
+        self.assertNotIn("expected", shown[2])
+        self.escalate("check-failing")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-strong",
+            "DONE",
+            escalations="builder -> builder-strong: check-failing",
+        )
+        self.check("implement", 0)
+        self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
+        self.finish()
+        self.assert_complete()
 
     def test_procedure_repo_commit_must_be_a_sha(self):
         self.init_task()
