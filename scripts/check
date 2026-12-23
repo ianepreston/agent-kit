@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Repo check: run every test and lint, fail on the first failure with a clear
+# message. The manifest runs this as `nix develop -c scripts/check`.
+set -euo pipefail
+
+kit=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$kit"
+
+# Keep Python from writing __pycache__ into the worktree while checking.
+export PYTHONDONTWRITEBYTECODE=1
+
+run() {
+  local desc=$1
+  shift
+  echo "check: $desc"
+  if ! "$@"; then
+    echo "check: FAIL $desc" >&2
+    exit 1
+  fi
+}
+
+shopt -s nullglob
+tests=(scripts/*_test.py)
+shopt -u nullglob
+if ((${#tests[@]} == 0)); then
+  echo "check: FAIL no scripts/*_test.py found" >&2
+  exit 1
+fi
+for test_file in "${tests[@]}"; do
+  run "$test_file" python3 "$test_file"
+done
+
+run "bash -n install" bash -n install
+
+# install has four pre-existing info-level shellcheck findings: SC2016 for
+# intentional literal ${...} strings and embedded Python, and SC2013 for the
+# word-split loop over AGENT_ names in tiers.env. Exclude exactly those codes
+# so any other finding on install still fails the check.
+run "shellcheck install" shellcheck --exclude=SC2016,SC2013 install
+
+run "shellcheck scripts/check" shellcheck scripts/check
+
+run "manifest shape (.agents/factory.yaml)" python3 - <<'PY'
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+
+def fail(message):
+    print(f"check: FAIL manifest shape (.agents/factory.yaml): {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+manifest_path = Path(".agents/factory.yaml")
+try:
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+except Exception as exc:  # noqa: BLE001 - report any parse failure clearly
+    fail(f"cannot parse {manifest_path}: {exc}")
+if not isinstance(manifest, dict):
+    fail("top level is not a mapping")
+if manifest.get("version") != 2:
+    fail(f"version must be 2, got {manifest.get('version')!r}")
+
+agents_md = manifest.get("agents_md")
+if not isinstance(agents_md, str) or not Path(agents_md).is_file():
+    fail(f"agents_md must name an existing file, got {agents_md!r}")
+
+grants = manifest.get("grants")
+if not isinstance(grants, str) or not grants:
+    fail(f"grants must be a non-empty pointer, got {grants!r}")
+grant_path, _, anchor = grants.partition("#")
+grant_file = Path(grant_path)
+if not grant_file.is_file():
+    fail(f"grants path {grant_path!r} does not exist")
+if anchor:
+    slugs = set()
+    for line in grant_file.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^#{1,6}\s+(.*?)\s*$", line)
+        if not match:
+            continue
+        slug = match.group(1).lower()
+        slug = re.sub(r"[^a-z0-9 -]", "", slug)
+        slug = re.sub(r"\s+", "-", slug.strip())
+        slugs.add(slug)
+    if anchor not in slugs:
+        fail(f"grants anchor #{anchor} has no matching heading in {grant_path}")
+
+phases = manifest.get("phases")
+if not isinstance(phases, dict) or not phases:
+    fail("phases must be a non-empty mapping")
+for phase in ("implement", "review", "validate", "publish"):
+    if phase not in phases:
+        fail(f"phases is missing {phase!r}")
+for phase, path in phases.items():
+    if not isinstance(path, str) or not path:
+        fail(f"phases.{phase} must be a non-empty path, got {path!r}")
+    if not Path(path).is_file():
+        fail(f"phases.{phase} path {path!r} does not exist")
+
+check = manifest.get("check")
+if not isinstance(check, dict):
+    fail("check must be a mapping")
+if not isinstance(check.get("command"), str) or not check["command"].strip():
+    fail(f"check.command must be a non-empty string, got {check.get('command')!r}")
+timeout = check.get("timeout")
+if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+    fail(f"check.timeout must be a positive integer, got {timeout!r}")
+
+dev = manifest.get("dev_environment")
+if not isinstance(dev, dict):
+    fail("dev_environment must be a mapping")
+if not isinstance(dev.get("command_prefix"), str) or not dev["command_prefix"].strip():
+    fail(
+        "dev_environment.command_prefix must be a non-empty string, "
+        f"got {dev.get('command_prefix')!r}"
+    )
+if not isinstance(dev.get("apply_to_check"), bool):
+    fail(
+        "dev_environment.apply_to_check must be a boolean, "
+        f"got {dev.get('apply_to_check')!r}"
+    )
+
+if "validation_host" in manifest:
+    fail("validation_host must be omitted: validation is local only")
+PY

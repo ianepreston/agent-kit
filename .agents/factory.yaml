@@ -1,0 +1,16 @@
+# Read by agent-kit (github.com/ianepreston/agent-kit), which maps each phase
+# below to this repo's procedure. Authorization stays in AGENTS.md.
+version: 2
+agents_md: AGENTS.md
+grants: AGENTS.md#authorization
+phases:
+  implement: docs/procedures/implement.md
+  review: docs/procedures/review.md
+  validate: docs/procedures/validate.md
+  publish: docs/procedures/publish.md
+check:
+  command: scripts/check
+  timeout: 600
+dev_environment:
+  command_prefix: nix develop -c
+  apply_to_check: true
