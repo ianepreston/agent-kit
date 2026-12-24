@@ -26,7 +26,8 @@ Do not publish until all of these hold:
    authorizes the push and PR). Read them at the base commit; do not infer
    authority the text does not give. A request only to inspect or take a
    look does not cover publication. When it is unclear whether the request
-   covers it, stop and ask. Never merge or post comments unasked.
+   covers it, stop and ask. Post comments only as those rules allow, and
+   merge only as [Merging](#merging) describes.
 5. Every new file in the reviewed diff is tracked (`git add -N` at least);
    no stray untracked file is in the worktree.
 
@@ -274,5 +275,17 @@ shared-hook changes from the warm-ups and the commit as the PR body's
 hooks field gives them (from task state), the checks and validation
 evidence, review verdicts, remaining limits and any
 conditions the repo requires before merge (CI, generated files, affected
-Linux checks, pending live validation). Human merging is the default; the
-pipeline never merges.
+Linux checks, pending live validation). Publication itself merges nothing.
+
+## Merging
+
+The conductor may merge the task's PR with `gh pr merge <pr-url> --repo
+<owner>/<repo>` (the repo's merge method) when the user asks it to, or, in a
+factory batch, once the ready-to-merge gate has passed for the PR
+([ready-to-merge](../../factory/references/ready-to-merge.md#merging)),
+unless the repo's rules forbid agent merges. The conductor's `outward_gate`
+guardrail asks the user before the merge runs; that approval is the user's
+approval. Never merge a PR whose ready-to-merge gate is pending or failing
+or whose head differs from the verified published head, never bypass branch
+protection (no `--admin`), and never push to the default branch. Report the
+merge with the PR URL and merged head.

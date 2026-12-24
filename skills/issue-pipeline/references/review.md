@@ -21,7 +21,7 @@ non-zero if any git step fails. Dispatch the review only after it exits 0:
     git -C <worktree> add -A &&
     t=$(git -C <worktree> write-tree) &&
     git -C <worktree> commit-tree -p HEAD -m 'review snapshot' "$t"
-  s=$?; rm -rf "$d"; exit "$s")
+  s=$?; rm -r -- "$d"; exit "$s")
 ```
 
 Record the snapshot SHA as the reviewed head for this cycle and its tree
