@@ -162,6 +162,10 @@ The preflight checks, for each tier in use, that:
 
 Any other harness fails closed. If any tier fails, `install` exits non-zero
 before any `omnigent agent add`, so installed agents are left as they were.
+On a real install (not `--dry-run`), `state/` is created and
+`state/installs.jsonl` is opened for append before the first
+`omnigent agent add`, so a kit checkout whose log cannot be created or
+written fails with the server untouched; `--dry-run` writes nothing.
 
 `install` renders the `${AK_*}` placeholders into a staged copy of the role
 directory itself, because `omnigent agent add DIR` expands `${VAR}` only in

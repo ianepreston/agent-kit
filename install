@@ -7,13 +7,16 @@
 # tiers.env). With no AGENT, installs every agent tiers.env declares. Every
 # tier used is preflighted, and only if all pass does `omnigent agent add`
 # run for each agent. A failed preflight exits non-zero before any agent is
-# touched.
+# touched. On a real install, state/ and state/installs.jsonl are created or
+# opened before the first add, so an unwritable log fails before the server
+# changes.
 #
 # --suffix NAME installs `<agent>-NAME` beside the live `<agent>`, for
 #   side-by-side candidates (e.g. --suffix cand-$(git rev-parse --short HEAD)).
 #   A conductor installed with a suffix dispatches to that suffix's workers.
 # --tier AGENT=TIER overrides one agent's tier for this run.
-# --dry-run runs the preflight and prints what it would install.
+# --dry-run runs the preflight and prints what it would install, writing
+#   nothing.
 #
 # Each install is recorded in the agent's description on the server and
 # appended to state/installs.jsonl.
@@ -37,7 +40,7 @@ while (($#)); do
       tier_override[${2%%=*}]=${2#*=}; shift 2 ;;
     --tiers) tiers_file=${2:?--tiers needs a file}; shift 2 ;;
     --dry-run) dry_run=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) agents+=("$1"); shift ;;
   esac
@@ -150,6 +153,13 @@ done
 
 # ── Install ──────────────────────────────────────────────────────────────────
 
+# Fail before any server change if the install log cannot be created or
+# written. A dry run writes nothing.
+if ((!dry_run)); then
+  mkdir -p "$kit/state" || die "cannot create $kit/state"
+  : >>"$kit/state/installs.jsonl" || die "cannot write $kit/state/installs.jsonl"
+fi
+
 commit=$(git -C "$kit" rev-parse --verify -q HEAD || echo none)
 dirty=false
 [[ -z $(git -C "$kit" status --porcelain) ]] || dirty=true
@@ -240,7 +250,6 @@ for agent in "${ordered[@]}"; do
   agent_id=$(jq -r --arg n "$name" '.[$n].id // empty' <<<"$ids")
   version=$(jq -r --arg n "$name" '.[$n].version // empty' <<<"$ids")
   [[ -n $agent_id ]] || die "$name was added but the server does not list it"
-  mkdir -p "$kit/state"
   jq -cn --arg name "$name" --arg role "$role" --arg tier "$tier" \
     --arg harness "$AK_HARNESS" --arg model "$AK_MODEL" --arg effort "$AK_EFFORT" \
     --arg vendor "$AK_VENDOR" --arg commit "$commit" --argjson dirty "$dirty" \
