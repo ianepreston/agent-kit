@@ -4,8 +4,9 @@ Read `AGENTS.md` **Authorization** first. Only the conductor publishes;
 workers never commit, push or open a PR. Follow
 `skills/issue-pipeline/references/publishing.md` for preconditions, commit
 transport, push-channel checks, PR creation and tree verification; its rules
-win over this procedure. Never merge, never push to `main`, and never amend or
-force-push.
+win over this procedure. Publishing merges nothing; a merge follows
+`AGENTS.md` **Authorization** and that reference's Merging section. Never
+push to `main`, and never amend or force-push.
 
 ## Commit
 
@@ -60,4 +61,5 @@ escalations.
 Verify the published head's tree from GitHub equals the reviewed tree, record
 `task_state publish`, leave the task worktree in place, and report the PR URL,
 reviewed/published head and tree, match result, checks, validation outcome and
-remaining limits. Post no comments, edits or merges.
+remaining limits. Post no comments or edits beyond what `AGENTS.md`
+**Authorization** grants for the task's issue.

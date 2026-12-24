@@ -226,6 +226,11 @@ Work the plan in issue order. Each issue is claimed only when the previous
      --batch <batch> --issue <N> --note "ready-to-merge gate passed"
    ```
 
+   Then merge the PR as
+   [ready-to-merge](references/ready-to-merge.md#merging) describes: the
+   `outward_gate` guardrail asks the user before `gh pr merge` runs, and
+   that approval is the user's approval. Record the merged `pr-state`.
+
    If the gate cannot pass yet (CI pending or failing, generated files differ,
    an affected check is missing or failing, PR head moved or PR not open),
    leave the issue `published`, record the evidence and gaps, and report them
@@ -299,8 +304,10 @@ review/check/validation outcomes, ready-to-merge evidence, qualifiers and
 remaining gaps, the decision packet and resume condition for each stopped
 issue, and the skip reason for skipped issues. Report the batch state path,
 the `batch_state.py missing` gaps, and any unresolved decisions. Report worker
-turns per `delegate`; do not merge, close, comment or push unasked. Leave
-worktrees as `issue-pipeline` leaves them.
+turns per `delegate`. Merge only a PR whose ready-to-merge gate passed, as
+[ready-to-merge](references/ready-to-merge.md#merging) describes; comment
+and push only as the repo's `AGENTS.md` authorization allows; close nothing
+unasked. Leave worktrees as `issue-pipeline` leaves them.
 
 ## Where this stops and asks
 

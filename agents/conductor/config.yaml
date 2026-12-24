@@ -49,15 +49,53 @@ guardrails:
       on: [tool_call]
       function:
         path: omnigent.policies.builtins.orchestration.read_only_os
-    # Push, merge and deploy need the user's approval.
+    # Catastrophic commands are denied: force-push, remote branch delete,
+    # recursive rm of a system dir, hard reset to a remote ref. Its ASK tier
+    # is off so ordinary pushes, PR creation and issue updates run unasked;
+    # the repo's AGENTS.md authorization governs those, and outward_gate
+    # asks for the rest.
     blast_radius:
       type: function
       on: [tool_call]
       function:
         path: omnigent.policies.builtins.orchestration.blast_radius
         arguments:
-          gate_pushes: true
+          gate_pushes: false
           risky_action: ASK
+    # Asks the user per call before a PR merge (gh pr merge, or the REST
+    # /pulls/<n>/merge endpoint and GraphQL merge mutations through gh api),
+    # gh release, gh repo delete, a kubectl/helm/terraform/databricks
+    # apply|deploy|destroy|delete, or a recursive-force rm of any path. The
+    # approval prompt is the user's approval of that merge. Abstains on
+    # everything else. The tool names are omnigent's SHELL_TOOLS, so every
+    # harness's shell is covered. The regexes (RE2) search the whole command
+    # string, so a match inside a quoted argument also asks. Line continuations
+    # between words are recognised; this is a tripwire for ordinary commands,
+    # not a parser, so a command split inside a word, run from a script file,
+    # or through another interpreter is not caught.
+    outward_gate:
+      type: function
+      on: [tool_call]
+      function:
+        path: omnigent.policies.builtins.cel.cel_policy
+        arguments:
+          expression: >-
+            event.type == "tool_call" &&
+            event.data.name in ["sys_os_shell", "Bash", "bash", "Shell",
+            "terminal", "developer__shell", "shell"] &&
+            has(event.data.arguments.command) &&
+            type(event.data.arguments.command) == string &&
+            (
+              event.data.arguments.command.matches("\\bgh(?:\\s|\\\\\\r?\\n)+(pr(?:\\s|\\\\\\r?\\n)+merge|release|repo(?:\\s|\\\\\\r?\\n)+delete)\\b") ||
+              event.data.arguments.command.matches("\\bgh(?:\\s|\\\\\\r?\\n)+api\\b[\\s\\S]*(pulls/[0-9]+/merge\\b|\\b(mergePullRequest|enablePullRequestAutoMerge)\\b)") ||
+              event.data.arguments.command.matches("\\b(kubectl|helm|terraform|databricks)\\b(?:\\\\\\r?\\n|[^\\n])*\\b(apply|deploy|destroy|delete)\\b") ||
+              event.data.arguments.command.matches("\\brm\\b(?:\\\\\\r?\\n|[^;&|\\n])*(?:\\s|\\\\\\r?\\n)+-[A-Za-z]*([rR][A-Za-z]*f|f[A-Za-z]*[rR])") ||
+              event.data.arguments.command.matches("\\brm\\b(?:\\\\\\r?\\n|[^;&|\\n])*(?:\\s|\\\\\\r?\\n)+(--recursive\\b|-[A-Za-z]*[rR])(?:\\\\\\r?\\n|[^;&|\\n])*(?:\\s|\\\\\\r?\\n)+(--force\\b|-[A-Za-z]*f)") ||
+              event.data.arguments.command.matches("\\brm\\b(?:\\\\\\r?\\n|[^;&|\\n])*(?:\\s|\\\\\\r?\\n)+(--force\\b|-[A-Za-z]*f)(?:\\\\\\r?\\n|[^;&|\\n])*(?:\\s|\\\\\\r?\\n)+(--recursive\\b|-[A-Za-z]*[rR])")
+            )
+            ? {"result": "ASK"}
+            : null
+          reason: "Merge, release, repo delete, infra change or recursive-force rm needs your approval."
     # Every dispatch declares its purpose (delegate maps role -> purpose).
     purpose_guard:
       type: function

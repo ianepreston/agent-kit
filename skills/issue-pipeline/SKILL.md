@@ -554,8 +554,12 @@ Follow [publish](references/publishing.md). In short:
   --jq .commit.tree.sha`) with the reviewed tree, not by comparing SHAs.
   Record it with `task_state publish ...`; a tree mismatch is an unverified
   publication — report it and ask, do not claim done.
-- Only the conductor publishes; workers never push or open PRs. Never
-  merge, close, or comment unasked. Leave the task worktree in place.
+- Only the conductor publishes; workers never push or open PRs. Comment on
+  the task's issue only as the repo's rules allow. Merge the PR only when
+  the user asks or the factory ready-to-merge gate has passed for it, as
+  [publishing](references/publishing.md#merging) describes; the
+  `outward_gate` guardrail asks the user before the merge runs. Close
+  nothing unasked. Leave the task worktree in place.
 
 ## 8. Report
 

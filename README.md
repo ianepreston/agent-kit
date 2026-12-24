@@ -12,8 +12,11 @@ Design and order of work: ianepreston/nixos#1491.
 - `agents/<role>/config.yaml` + `prompt.md`: one role. Model-independent:
   name, harness, model and effort are `${AK_*}` placeholders that `install`
   renders.
-  - `conductor`: dispatches to the workers and publishes; writes no code
-    (`read_only_os`, `blast_radius` ASK, purpose guard, `spawn_bounds`).
+  - `conductor`: dispatches to the workers, publishes and merges a PR the
+    user approves; writes no code (`read_only_os`, `blast_radius` DENY of
+    catastrophic commands, `outward_gate` CEL ASK on merges, releases, repo
+    deletion, infra changes and recursive-force `rm`, purpose guard,
+    `spawn_bounds`).
   - `builder`: implements one packet, leaves edits uncommitted
     (`worktree_guard`, `blast_radius` DENY); for a `validate` packet it
     runs the repo's validate procedure on a reviewed snapshot instead,

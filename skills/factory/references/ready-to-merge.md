@@ -2,8 +2,9 @@
 
 The [factory hub](../SKILL.md) points here for the gate that runs after
 `issue-pipeline` publishes a PR and again on takeover reconciliation. The gate
-never merges: it decides whether an issue may move from `published` to `done`
-and what conditions remain for the human merge.
+itself merges nothing: it decides whether an issue may move from `published`
+to `done` and what conditions remain before a merge. A passed gate is what
+lets the conductor merge the PR (see [Merging](#merging)).
 
 Conditions and evidence are per head SHA. Evidence recorded at one head does
 not satisfy another; when the PR head moves, the old evidence is stale.
@@ -126,5 +127,26 @@ python3 "<kit>/scripts/batch_state.py" done --repo <owner>/<repo> \
 ```
 
 Report the PR URL, reviewed/published head and tree, each condition with its
-evidence and qualifier, validation outcome and any remaining limits; the human
-merges.
+evidence and qualifier, validation outcome and any remaining limits.
+
+## Merging
+
+Once the gate has passed for a PR at its published head, the conductor may
+merge that PR, under the repo's `AGENTS.md` authorization (a repo whose rules
+forbid agent merges keeps the merge with the user). Merge it with
+`gh pr merge <pr-url> --repo <owner>/<repo>` and the merge method the repo
+uses. The conductor's `outward_gate` guardrail asks the user before the
+merge runs; that approval is the user's approval, and a refused prompt leaves
+the PR open for the user. Never merge a PR whose gate is pending or failing
+or whose head has moved since the gate ran, and never bypass branch
+protection (no `--admin`). After the merge, read the PR from GitHub and
+record its state:
+
+```sh
+gh pr view <pr-url> --repo <owner>/<repo> --json state,headRefOid
+python3 "<kit>/scripts/batch_state.py" pr-state --repo <owner>/<repo> \
+  --batch <batch> --issue <N> \
+  --pr <url> --state merged --head <headRefOid>
+```
+
+Report the merge (PR URL, merged head) in the handoff.
