@@ -35,11 +35,15 @@ tool_groups:
 
 guardrails:
   policies:
-    # File-writing tools may not use an absolute or `..`-escaping path
-    # (claude-sdk: sys_os_write/edit, denied in-turn). On opencode-native the
-    # permission bridge passes worktree-relative paths, so this never fires
-    # there; OpenCode's own external_directory gate refuses writes outside
-    # the worktree instead (and ends the turn). Shell writes are not covered.
+    # File-writing tools may not use an absolute path (even inside the
+    # worktree), a `~` path or a `..`-escaping path; any relative path that
+    # does not normalize to a `..` escape is allowed, including one
+    # resolving into the base checkout (relative paths resolve against the
+    # session directory, the base checkout). It fires on claude-sdk tools
+    # (sys_os_write/edit, denied in-turn). On opencode-native the permission
+    # bridge passes worktree-relative paths, so this never fires there;
+    # OpenCode's own external_directory gate refuses writes outside the
+    # worktree instead (and ends the turn). Shell writes are not covered.
     worktree_guard:
       type: function
       on: [tool_call]
