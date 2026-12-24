@@ -108,6 +108,12 @@ doing the worker's job yourself.
      --task <task> --dir <checkout>/.worktrees/<task>.inputs
    ```
 
+   This copy's directory `<checkout>/.worktrees/<task>.inputs/` is also where
+   every worker writes its report file,
+   `.worktrees/<task>.inputs/<session>-report.md`
+   ([report file](../delegate/references/report.md#report-file)); the
+   directory exists from this `inputs` step before any dispatch.
+
    Every packet gives this copy's path, relative
    (`.worktrees/<task>.inputs/issue.md`) and absolute, with its sha256, and
    quotes the text when it is short.
@@ -237,9 +243,13 @@ state).
    `timeout <timeout> <command>` from the manifest's `check`, prefixed by
    `dev_environment.command_prefix` when `dev_environment.apply_to_check`
    is true. Say that the check must run in the worktree in the foreground and
-   be reported in `checks:` with its real exit status. State the required
-   output: the worker's report body and `FACTORY-REPORT` block per
-   [the report contract](../delegate/references/report.md).
+   be reported in `checks:` with its real exit status. Give the exact report
+   file path
+   `<checkout>/.worktrees/<task>.inputs/<session>-report.md` (relative
+   `.worktrees/<task>.inputs/<session>-report.md`) once the conversation id
+   is returned, and require the worker to write its report body and
+   `FACTORY-REPORT` block there and end with the short final message
+   ([the report contract](../delegate/references/report.md#report-file)).
 3. Dispatch, wait and collect per `delegate`:
    [step 5](../delegate/SKILL.md#5-dispatch),
    [Wait for the turn](../delegate/SKILL.md#wait-for-the-turn),
@@ -259,21 +269,37 @@ state).
    It is idempotent per conversation id, so after a create that errored and
    was found again with `sys_session_list`, running it again is safe.
 4. Build the session's `AGENT-KIT-RUN` block per `delegate` step 7 (its
-   `resolved` line comes from `sys_session_get_info`, not the tier file)
-   and record it with the `verdict:` of the worker's `FACTORY-REPORT`.
-   There is one run record per worker session, as in
+   `resolved` line comes from `sys_session_get_info`, not the tier file) and
+   record it from the worker's report file. There is one run record per
+   worker session, as in
    [the run record](../delegate/references/report.md#run-record): record it
    after the session's first collected report, and again after **every**
    later turn of the same session (a correction, a continuation or a fix
    turn; its usage and verdict change), before the next dispatch; the
-   latest record for a session replaces the earlier one. A session that
-   ends with no report is still recorded, with `--verdict BLOCKED`. Record
-   each escalation before the dispatch it causes:
+   latest record for a session replaces the earlier one. `--from-report`
+   parses and validates the report's `FACTORY-REPORT` (all fields, END line,
+   a role matching the session's phase and a verdict valid for it), takes
+   the verdict from it so you do not retype `--verdict` (if you pass
+   `--verdict` too, it must agree), and, when the report's `head` names a
+   SHA, requires it to equal the `repo:` head in your `AGENT-KIT-RUN` block.
+   A report with `head: none` (an implementer handing off uncommitted edits,
+   while your block's `repo:` head is the turn's snapshot) is not compared;
+   a review report must name a SHA, so a review is always compared. It
+   refuses a malformed or incomplete report with a non-zero exit; treat that
+   as a missing report per `delegate` step 6. Add `--import-checks` to record
+   the report's `checks:` lines as check records for that session without
+   retyping; add `--head <snapshot>` for an implement turn so imported
+   checks carry that turn's snapshot (see [Checks](#checks)). Pass
+   `--import-checks` only on the first `run` for each new report: recording
+   the same report again with it appends its checks a second time. A
+   session that ends with no report file has no `--from-report`; record it
+   from a conductor-built block with `--verdict BLOCKED`. Record each escalation
+   before the dispatch it causes:
 
    ```sh
    python3 "<kit>/scripts/task_state.py" run --repo <owner>/<repo> \
-     --task <task> --verdict <DONE|BLOCKED|APPROVE|REQUEST_CHANGES> \
-     --input - <<'EOF'
+     --task <task> --from-report <report-path> \
+     --import-checks --head <snapshot> --input - <<'EOF'
    AGENT-KIT-RUN
    task: ...
    ...
@@ -283,27 +309,30 @@ state).
      --task <task> --from builder --to builder-strong --trigger <trigger>
    ```
 
-   The phase comes from the session's `dispatch` record, and `--verdict`
-   must fit it (`DONE`/`BLOCKED` for implement and validate,
-   `APPROVE`/`REQUEST_CHANGES`/`BLOCKED` for review). Name agents in
-   `dispatch` and `escalation` exactly as the run records' `agent:` field
-   does (roster names, with any suffix), and list the escalation in the
-   escalated-to session's `escalations` field
-   (`builder -> builder-strong: <trigger>`). `run` refuses a session with no
-   `dispatch` record, an agent that differs from the dispatch, a verdict
-   that does not fit, a malformed `escalations` field, or a missing
-   `AGENT-KIT-RUN` field. `missing` (step 8) checks that every dispatched
-   session has its run record, that the last review approved the final
-   implement turn, and that each escalation's trigger is shown by the
+   The phase comes from the session's `dispatch` record, and the report's
+   `role` and verdict must fit it (`implement`/`DONE`/`BLOCKED`,
+   `review`/`APPROVE`/`REQUEST_CHANGES`/`BLOCKED`,
+   `validate`/`DONE`/`BLOCKED`). Name agents in `dispatch` and `escalation`
+   exactly as the run records' `agent:` field does (roster names, with any
+   suffix), and list the escalation in the escalated-to session's
+   `escalations` field (`builder -> builder-strong: <trigger>`). `run`
+   refuses a session with no `dispatch` record, an agent that differs from
+   the dispatch, a verdict that does not fit, a malformed `escalations`
+   field, a missing `AGENT-KIT-RUN` field, or a report that is malformed or
+   disagrees with the run block. `missing` (step 8) checks that every
+   dispatched session has its run record, that the last review approved the
+   final implement turn, and that each escalation's trigger is shown by the
    records before it ([state](references/state.md#missing)).
-5. If the report is missing or incomplete, follow `delegate`
+5. If the report file is missing, malformed or incomplete, follow `delegate`
    [step 6](../delegate/SKILL.md#6-collect-the-report) (one continuation on
    the same child, only after
-   [Wait for the turn](../delegate/SKILL.md#wait-for-the-turn)). If
-   `verdict: BLOCKED` names a packet mistake, fix the packet on the same
-   child per `delegate`; if it names an unresolved design choice, missing
-   access or a denied command, stop and ask the user with the exact
-   command and blocker; never work around a denial.
+   [Wait for the turn](../delegate/SKILL.md#wait-for-the-turn)). Read the
+   full report body only when the verdict is not `DONE`/`APPROVE` or you
+   need a finding's details for a fix packet. If `verdict: BLOCKED` names a
+   packet mistake, fix the packet on the same child per `delegate`; if it
+   names an unresolved design choice, missing access or a denied command,
+   stop and ask the user with the exact command and blocker; never work
+   around a denial.
 
 ### Checks
 
@@ -312,14 +341,20 @@ worktree, can fix a failure in the same turn, and reports each command's
 real exit status; you are the read-only conductor and would add only a
 second long run. The packet still names the exact command and timeout.
 Record every check in every worker report (and any check you run, such as
-`git diff --check`) as it is collected. Prefer `--session <conversation_id>`
-for a worker-reported check: the record takes that dispatched session's
-agent, phase and conversation id. Without `--session`, `--agent` must be the
-exact name of an agent dispatched in the task; an undispatched name is
-refused. Pass `--expect <m>` when the reported `checks:` line has
-`(expected <m>)`; without it the expected status is 0. The record stores the
-expected status alongside the real exit status and derives `passed` from
-whether they match.
+`git diff --check`) as it is collected. When you record a session with
+`run --from-report <path> --import-checks`, the report's `checks:` lines are
+appended as check records for that session without retyping: each becomes
+one check record with that dispatched session's agent, phase and
+conversation id, a `(expected <m>)` suffix becomes the expected status
+(default 0), and `deferred: <reason>` becomes a deferred check. Pass
+`--head <snapshot>` to that `run` for an implement turn so its imported
+checks carry the turn's snapshot. Record a single check by hand with
+`check --session <conversation_id>` when it is not imported from a report;
+without `--session`, `--agent` must be the exact name of an agent dispatched
+in the task (an undispatched name is refused). Pass `--expect <m>` when a
+hand-recorded check has `(expected <m>)`; without it the expected status is
+0. The record stores the expected status alongside the real exit status and
+derives `passed` from whether they match.
 
 ```sh
 python3 "<kit>/scripts/task_state.py" check --repo <owner>/<repo> \
@@ -334,7 +369,8 @@ publish`) without `--session` or `--agent`; it needs no dispatch record.
 
 For an implement turn, `--head` is the snapshot of the worktree after that
 turn (take it per step 4.1 as soon as the report is collected), so failed
-checks from different fix turns stay distinguishable.
+checks from different fix turns stay distinguishable. With
+`--import-checks`, give the same `--head` to `run`.
 
 A check reported as `deferred: <reason>` is recorded with
 `--deferred '<reason>'` instead of `--exit`; it is not a pass and cannot
@@ -381,22 +417,27 @@ ask.
    change may have edited the copies in the review worktree), frozen
    acceptance criteria (worker copy path + sha256), the acceptance bar
    ([Acceptance bar](references/review.md#acceptance-bar)), the draft commit
-   message and PR body for the privacy scan, and the required report. The
-   review is read-only.
+   message and PR body for the privacy scan, and the exact report file path
+   with the required `FACTORY-REPORT` block and short final message. The
+   review is read-only except its report file.
 5. Dispatch the critic (`purpose: review`; `dispatch --phase review` right
-   after the create), wait, collect, and record its run with the report's
-   verdict (`run --verdict APPROVE|REQUEST_CHANGES|BLOCKED`) and any checks
-   it reports (`check --session <critic conversation_id>`), all before
-   acting on the verdict. Check the run record
-   against the roster; report any mismatch first.
-6. Act on the `FACTORY-REPORT` verdict:
+   after the create) with its exact report file path, wait, collect the
+   short final message, and record its run from the report file
+   (`run --from-report <path> --import-checks`, which takes the verdict and
+   imports the report's checks) before acting on the verdict. Record any
+   check not imported from a report with `check --session <critic
+   conversation id>`. Check the run record against the roster; report any
+   mismatch first.
+6. Act on the report's verdict (read the full report file only for
+   `REQUEST_CHANGES` or `BLOCKED`, or when a finding's details are needed):
    - `APPROVE`: go to step 6 (validation). Carry non-blocking notes into
      the PR body or final report. This snapshot is the **approved
      snapshot**: validation and publication use its tree.
    - `BLOCKED`: a packet mistake is fixed on the same critic per `delegate`
      step 6; missing access or an unresolved choice: ask the user.
    - `REQUEST_CHANGES`: any blocking finding starts a fix cycle (step 5).
-     The next review cycle is a delta review per
+     Read the report file for the blocking findings and their evidence. The
+     next review cycle is a delta review per
      [review](references/review.md#verdict-and-fix-cycles).
 
 ## 5. Fix cycles and escalation
@@ -432,8 +473,8 @@ For each fix turn (check failure or blocking findings):
    ([Wait for the turn](../delegate/SKILL.md#wait-for-the-turn),
    [step 6](../delegate/SKILL.md#6-collect-the-report)). Record the
    escalation before the new session's create, `dispatch` the new session,
-   and after the turn record each check and the session's run record
-   (updated when the session is the same).
+   and after the turn record each check and the session's run record from
+   its report file (updated when the session is the same).
 3. Re-snapshot, rerun the manifest check in the worker, then review again
    in a new review worktree at the new snapshot (delta review from cycle
    2). Record checks before relying on them.
@@ -490,10 +531,11 @@ grants, and reports with `role: validate` and `DONE` or `BLOCKED`.
    2.3; the change may have edited the copies under validation),
    `validation_host` (or "none"), the scope of the user's grant read
    through `AGENTS.md`: which host and which actions it may activate, and
-   that it makes no repo edits, commits, pushes or PRs. Dispatch
+   that it makes no repo edits, commits, pushes or PRs. Give the exact
+   report file path and require the short final message. Dispatch
    (`dispatch --phase validate` right after the create), wait, collect,
-   and record the run (`run --verdict DONE|BLOCKED`) and its
-   checks/evidence (`check --session <validate conversation_id>`).
+   and record the run from the report file (`run --from-report <path>
+   --import-checks`) and its checks/evidence.
 4. Act on `verdict: BLOCKED` by its cause, as for any worker:
    - **A mistake in the packet** (wrong worktree, SHA or path, a missing
      input, or a grant the user's request covers that the packet left
@@ -574,8 +616,10 @@ Follow [publish](references/publishing.md). In short:
 ## 8. Report
 
 Report each worker turn as `delegate`
-[step 8](../delegate/SKILL.md#8-report-and-clean-up) requires (its report,
-`FACTORY-REPORT` verbatim, and the session's `AGENT-KIT-RUN` block). At the
+[step 8](../delegate/SKILL.md#8-report-and-clean-up) requires (its short
+final message and report path; the report body when the verdict is not
+`DONE`/`APPROVE` or the user asks; its `FACTORY-REPORT` block verbatim; and
+the session's `AGENT-KIT-RUN` block). At the
 end give the user: the task and PR URL (or where it stopped), reviewed
 head/tree and published head/tree with the match result, shared-hook
 changes from the warm-ups and the commit (the hooks field built from task

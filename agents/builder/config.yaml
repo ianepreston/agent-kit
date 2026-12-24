@@ -45,7 +45,10 @@ guardrails:
     # OpenCode's own external_directory gate refuses writes outside the
     # session directory (the base checkout, which contains the worktree), so
     # it does not stop base-checkout edits (and a refusal ends the turn).
-    # Shell writes are not covered.
+    # Shell writes are not covered; the builder's only write outside the
+    # worktree is the packet's report file under
+    # .worktrees/<task>.inputs/, written by shell quoted heredoc. The prompt
+    # limits that exception to the one report path; the policy does not.
     worktree_guard:
       type: function
       on: [tool_call]

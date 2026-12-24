@@ -7,9 +7,9 @@ description: >-
 # Delegate one task
 
 One task, one worker, one report. You (the conductor) choose the worker,
-prepare where it runs, write its packet, dispatch it, collect its
-FACTORY-REPORT, record what it actually ran on, and report back. Workers
-never delegate further, and you never do a worker's job yourself.
+prepare where it runs, write its packet, dispatch it, collect its report file
+and short final message, record what it actually ran on, and report back.
+Workers never delegate further, and you never do a worker's job yourself.
 
 ## Where you run
 
@@ -102,6 +102,12 @@ tip that could not be refreshed.
   question is about a specific revision:
   `git worktree add --detach .worktrees/<task> <rev>`.
 
+Ensure the report directory exists before dispatch: `issue-pipeline` creates
+`<checkout>/.worktrees/<task>.inputs/` in its `inputs` step; for a standalone
+task run `mkdir -p <checkout>/.worktrees/<task>.inputs`. Workers write their
+report files there and nowhere else
+([report file](references/report.md#report-file)).
+
 ## 4. Write the packet
 
 The packet is the worker's whole context: it has not seen this
@@ -112,8 +118,12 @@ can be replayed from exactly what the worker saw.
 
 - **All roles**: the worktree path, relative and absolute (step 3); the
   role; the procedure path (or "none" for a scout); what is out of scope;
-  "do not delegate"; the required report (each role's prompt holds its
-  FACTORY-REPORT block).
+  "do not delegate"; the exact report file path
+  `<checkout>/.worktrees/<task>.inputs/<session>-report.md` (relative
+  `.worktrees/<task>.inputs/<session>-report.md`), formed with the
+  conversation id from step 5 before sending; the required report file and
+  short final message ([contract](references/report.md#report-file); each
+  role's prompt holds its FACTORY-REPORT block).
 - **Review**: base SHA, head SHA, PR URL and the PR body verbatim (the
   procedure's privacy scan covers it); the acceptance criteria as frozen
   text (the issue body and the comments that changed the design, not a link
@@ -135,7 +145,8 @@ Launch every worker as a child session and drive it with `sys_session_send`:
    idle. Record the returned `conversation_id`. A child runs on your
    runner, in your workspace (the repo's base checkout), and is nested
    under you in the UI; it cannot be given a directory of its own.
-2. `sys_session_send(session_id=<conversation_id>,
+2. Put the exact report file path for that conversation id in the packet,
+   then `sys_session_send(session_id=<conversation_id>,
    args={input: <packet>, purpose: <purpose from step 1>})`. It returns at
    once with status `launching`. This dispatch, and every continuation, is
    what the user asked you to do by asking you to delegate.
@@ -247,21 +258,34 @@ children do the same, so this rule applies to every harness.
 
 ## 6. Collect the report
 
-A worker turn's outcome is its final message's FACTORY-REPORT block
-([contract](references/report.md)), not its status or a summary. Collect it
-from the `sys_read_inbox` result. When the inbox text is truncated or
+A worker turn's outcome is its report file, named by the short final message
+in the `sys_read_inbox` result
+([contract](references/report.md#short-final-message)): the verdict, the
+report path `<checkout>/.worktrees/<task>.inputs/<session>-report.md`, and a
+few summary lines. The full report body is in that file. Collect the short
+final message from `sys_read_inbox`; when the inbox text is truncated or
 missing, read it with `sys_session_get_history(conversation_id=…)`, raising
 `tail_items` and `content_max_chars` until the last assistant message is
 whole.
 
-- **Block present and complete**: that is the outcome.
+- **Report file present and complete**: that is the outcome. Read the report
+  file only when its verdict is not `DONE`/`APPROVE`, or when you need a
+  finding's details for a fix packet. The report's `FACTORY-REPORT` block is
+  authoritative; a short final message whose verdict or path disagrees with
+  it is a malformed report. In `issue-pipeline`, record it with
+  `task_state.py run --from-report <path>` as step 7 and
+  [issue-pipeline step 3.4](../issue-pipeline/SKILL.md#3-implement) describe.
+- **Missing or incomplete report file** (the file is absent, or has no
+  complete `FACTORY-REPORT` block with all fields, or fails validation): a
+  missing report, handled by the continuation below.
 - **`verdict: BLOCKED` from a mistake in the packet** (the body's reason
   names a wrong path, missing input, wrong base or wrong procedure): the
   worker did its job. Fix the packet and send the correction to the
   **same** child (`sys_session_send(session_id=<conversation_id>,
   args={input: <correction>, purpose: <same purpose>})`) so it keeps its
   context; do not start a new session. The correction must say that the new
-  FACTORY-REPORT replaces the earlier one. Wait as in
+  report file replaces the earlier one, give the same report path, and end
+  with the short final message. Wait as in
   [Wait for the turn](#wait-for-the-turn).
   Record each correction in `corrections` ([run record
   format](references/report.md#run-record)). Send at most two corrections
@@ -272,10 +296,12 @@ whole.
   `idle` is still running and is waited on, not continued. Continue the
   **same** child once (`sys_session_send(session_id=<conversation_id>,
   args={input: <continuation>, purpose: <same purpose>})`, then wait as in
-  [Wait for the turn](#wait-for-the-turn)), asking it to end its turn with
-  its FACTORY-REPORT. On opencode-native a policy denial ends the worker's
-  turn with no final message; this continuation is what recovers it. Quote
-  the denied call from the history in your report.
+  [Wait for the turn](#wait-for-the-turn)), asking it to write its full
+  report and `FACTORY-REPORT` to the packet's report file path and end its
+  turn with the short final message. A missing report file is handled the
+  same way: one continuation. On opencode-native a policy denial ends the
+  worker's turn with no final message; this continuation is what recovers
+  it. Quote the denied call from the history in your report.
 - **Still missing**: the task failed; say so. Never treat a failed or
   silent worker as "no findings".
 
@@ -295,19 +321,21 @@ different model than its agent names. For each worker session:
   description, whose `agent-kit <commit> dirty=<bool>; role …; tier …`
   record says what install put there.
 
-Fill the run record ([format](references/report.md#run-record)) and
-compare it with the roster row. A different model, effort or harness is a
-**mismatch**: put it first in your report, because the result came from a
-different worker than intended. Write the run record to your session
-journal (`sys_journal_write_note`) as well.
+Fill the run record ([format](references/report.md#run-record)) from your
+session checks and the worker's report file, and compare it with the roster
+row. A different model, effort or harness is a **mismatch**: put it first in
+your report, because the result came from a different worker than intended.
+Write the run record to your session journal (`sys_journal_write_note`) as
+well.
 
 ## 8. Report and clean up
 
-Give the user the worker's report (its findings in full for a review, its
-answer for an exploration, its diff summary and checks for an
-implementation), then the worker's FACTORY-REPORT block verbatim, then the
-`AGENT-KIT-RUN` block exactly as [the format](references/report.md#run-record)
-gives it (a summary table may come before it, never in its place). Then:
+Give the user the worker's report: its short final message, the report file
+path, the `FACTORY-REPORT` block verbatim from the report file, and, when the
+verdict is not `DONE` or `APPROVE` (or the user asks), the report body. Then
+give the `AGENT-KIT-RUN` block exactly as
+[the format](references/report.md#run-record) gives it (a summary table may
+come before it, never in its place). Then:
 
 - **Review and explore**: `git -C <repo> worktree remove <dir>` after the
   report is collected and the session is no longer running, when the worker

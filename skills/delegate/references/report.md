@@ -1,9 +1,53 @@
 # Report contract and run record
 
+## Report file
+
+Each worker writes its full report to a file in the task's inputs directory
+under the base checkout: `.worktrees/<task>.inputs/<session>-report.md`
+(relative to the base checkout, or
+`<checkout>/.worktrees/<task>.inputs/<session>-report.md` absolute). The
+packet gives the exact path, with `<session>` the worker's conversation id.
+The directory exists before the worker starts: `issue-pipeline`'s `inputs`
+step creates it, and for a standalone delegate task the conductor runs
+`mkdir -p <checkout>/.worktrees/<task>.inputs` before dispatch.
+
+The report file holds the report body followed by the `FACTORY-REPORT` block
+as its last lines. Write that one file with a shell quoted heredoc
+(`cat > <path> <<'EOF'`) and make no other write beyond what the role's rules
+allow: it is the only write a critic or scout makes, and the only write a
+builder or validator makes outside its worktree. On critic and scout the
+`read_only_os` guardrail denies file-writing tools but does not cover shell
+redirection, so the one-path write limit is enforced by the worker's prompt,
+not by the policy.
+
+A worker turn's final message is the short form below, not the report body.
+A missing report file, or one without a complete `FACTORY-REPORT` block, is a
+missing report: the conductor sends one continuation per
+[delegate step 6](../SKILL.md#6-collect-the-report).
+
+## Short final message
+
+End the turn with this shape: the verdict, the report path, and a few
+one-line summary lines.
+
+```text
+verdict: <APPROVE|REQUEST_CHANGES|DONE|BLOCKED>
+report: <report path>
+summary:
+- <one line>
+- <one line>
+```
+
+`report` is the exact path the packet gave. `summary` has one to three
+one-line bullets: what changed or was found, the checks' outcome, and any
+blocker. The conductor reads the full report file only when the verdict is
+not `DONE` or `APPROVE`, or when it needs a finding's details for a fix
+packet.
+
 ## FACTORY-REPORT
 
-Every worker turn ends with this block as its last lines. A grader can parse
-it without the conductor.
+Every worker's report file ends with this block as its last lines. A grader
+can parse it without the conductor.
 
 ```text
 FACTORY-REPORT
@@ -25,7 +69,8 @@ END-FACTORY-REPORT
 - `head`: a bare commit SHA or exactly `none`, nothing after it. The commit
   the work ends on; a reviewer gives the head SHA its packet names, never
   `none`. An implementer handing off uncommitted edits, or a scout, gives
-  `none`.
+  `none`. `task_state.py run --from-report` compares a named `head` with the
+  run record's `repo:` head and does not compare `none`.
 - `pr`: `none` until a PR exists.
 - `verdict`: for `review`, `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`; for
   `implement`, `validate` or `explore`, `DONE` or `BLOCKED`. Use `BLOCKED`
@@ -38,13 +83,20 @@ END-FACTORY-REPORT
 
 ## Run record
 
-The conductor appends one per worker session, after the worker's
-FACTORY-REPORT, as this exact block in a code fence: same keys, same order,
-one line each, so it can be parsed like the FACTORY-REPORT. A table or prose
-summary may come before it, never instead of it. Values come from the
-session (`sys_session_get_info` with usage, `sys_agent_get`), the packet,
-and the conductor's base-checkout check, not from `tiers.env`; the
-parenthesized notes below say where, and are not part of the line.
+The conductor appends one per worker session, after collecting the worker's
+report file, as this exact block in a code fence: same keys, same order, one
+line each, so it can be parsed like the FACTORY-REPORT. A table or prose
+summary may come before it, never instead of it. The worker writes only its
+report body and FACTORY-REPORT; the conductor builds this record from the
+worker's FACTORY-REPORT, the session (`sys_session_get_info` with usage,
+`sys_agent_get`), the packet, and the conductor's base-checkout check, not
+from `tiers.env`; the parenthesized notes below say where, and are not part of
+the line. In `issue-pipeline`, `task_state.py run --from-report <path>` takes
+the verdict from the report file and, when the report's `head` names a SHA,
+requires it to equal this record's `repo:` head. A report `head: none` is not
+compared: for an implementer with uncommitted edits the record's `repo:` head
+is the conductor's snapshot SHA. A review report always names its SHA, so it
+is always compared.
 
 ```text
 AGENT-KIT-RUN

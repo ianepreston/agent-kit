@@ -20,9 +20,19 @@ Design and order of work: ianepreston/nixos#1491.
   - `builder`: implements one packet, leaves edits uncommitted
     (`worktree_guard`, `blast_radius` DENY); for a `validate` packet it
     runs the repo's validate procedure on a reviewed snapshot instead,
-    editing nothing.
+    editing nothing. It writes its report file in
+    `.worktrees/<task>.inputs/<session>-report.md` with a prompt-scoped
+    shell heredoc, its only write outside the worktree.
   - `critic`: report-only reviewer (`read_only_os`, `blast_radius` DENY).
-  - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY).
+    Its prompt allows exactly one write, the report file under
+    `.worktrees/<task>.inputs/`, via shell quoted heredoc; that one-path
+    limit is enforced by the prompt, not by `read_only_os` (which denies
+    file-writing tools and does not cover shell redirection).
+  - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY). Its
+    prompt allows exactly one write, the report file under
+    `.worktrees/<task>.inputs/`, via shell quoted heredoc; that one-path
+    limit is enforced by the prompt, not by `read_only_os` (which denies
+    file-writing tools and does not cover shell redirection).
   - Only the conductor sets `spawn: true`. Without it Omnigent registers no
     `sys_session_create`/`send`, so workers have no tool to delegate with.
 - `tiers.env`: the only place a model id appears. A tier is
@@ -61,7 +71,9 @@ Design and order of work: ianepreston/nixos#1491.
   frozen issue text and sha256, procedures, checks with exit statuses,
   operator-run validation events with role `operator`, command, exit status,
   head SHA and optional note, every dispatched worker session and its run
-  record and verdict, escalations, shared-hook outcomes, the task's share of
+  record and verdict (imported from the worker's report file with
+  `run --from-report`, optionally importing its `checks:` lines), escalations,
+  shared-hook outcomes, the task's share of
   the conductor session usage (the session snapshot minus its latest earlier
   snapshot in the repo's task logs) with the conductor share split from the
   worker run records where possible, final head/tree, publication and tree
@@ -131,7 +143,11 @@ are child sessions that run in that directory, in worktrees under
 checkout and the base-checkout check ignores paths under it. Review,
 validate and explore worktrees are removed once their report is collected;
 implement worktrees stay. `issue-pipeline` also puts the workers' copy of the
-frozen issue in `<checkout>/.worktrees/<task>.inputs/`, and keeps a
+frozen issue in `<checkout>/.worktrees/<task>.inputs/`; each worker writes
+its full report to `<checkout>/.worktrees/<task>.inputs/<session>-report.md`
+and ends its turn with a short final message (verdict, report path, summary),
+so the conductor reads the full report only when the verdict is not
+`DONE`/`APPROVE` or it needs finding details for a fix packet. It keeps a
 read-only procedure worktree at the base commit,
 `<checkout>/.worktrees/<task>-base`, from which every worker reads
 `AGENTS.md` and its phase procedure, so a change that edits them cannot
