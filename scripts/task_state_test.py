@@ -1153,6 +1153,94 @@ class TaskStateTests(unittest.TestCase):
         copy.write_text("tampered")
         self.run_cli("inputs", "--dir", str(inputs), expect=2)
 
+    # -- shared git hooks outcomes ---------------------------------------------
+
+    def hooks(self, step, worktree, *changed, expect=0):
+        args = ["--step", step, "--worktree", worktree]
+        if changed:
+            for path in changed:
+                args += ["--changed", path]
+        else:
+            args.append("--unchanged")
+        return self.run_cli("hooks", *args, expect=expect)
+
+    def test_hooks_records_unchanged_and_changed_outcomes(self):
+        self.init_task()
+        self.hooks("warm-up", ".worktrees/issue-1")
+        self.hooks(
+            "commit",
+            ".worktrees/issue-1",
+            ".git/hooks/pre-commit",
+            ".git/hooks/pre-push",
+            ".git/hooks/pre-commit",
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(
+            [
+                (item["step"], item["worktree"], item["outcome"], item["changed"])
+                for item in shown["hooks"]
+            ],
+            [
+                ("warm-up", ".worktrees/issue-1", "unchanged", []),
+                (
+                    "commit",
+                    ".worktrees/issue-1",
+                    "changed",
+                    [".git/hooks/pre-commit", ".git/hooks/pre-push"],
+                ),
+            ],
+        )
+        self.assertEqual(shown["events"].count("hooks"), 2)
+
+    def test_hooks_keeps_every_step_and_worktree_in_order(self):
+        self.init_task()
+        self.hooks("warm-up", ".worktrees/issue-1", ".git/hooks/pre-commit")
+        self.hooks("warm-up", ".worktrees/issue-1-review-1")
+        self.hooks("warm-up", ".worktrees/issue-1-validate-1")
+        self.hooks("commit", ".worktrees/issue-1")
+        shown = json.loads(self.run_cli("show").stdout)["hooks"]
+        self.assertEqual(
+            [(item["step"], item["worktree"], item["outcome"]) for item in shown],
+            [
+                ("warm-up", ".worktrees/issue-1", "changed"),
+                ("warm-up", ".worktrees/issue-1-review-1", "unchanged"),
+                ("warm-up", ".worktrees/issue-1-validate-1", "unchanged"),
+                ("commit", ".worktrees/issue-1", "unchanged"),
+            ],
+        )
+        self.assertEqual(
+            [item["seq"] for item in shown], sorted(item["seq"] for item in shown)
+        )
+
+    def test_hooks_refuses_bad_input(self):
+        self.run_cli(
+            "hooks", "--step", "warm-up", "--worktree", "w", "--unchanged", expect=2
+        )
+        self.init_task()
+        refused = (
+            ("--step", "warm-up", "--worktree", "w"),
+            ("--step", "warm-up", "--worktree", "w", "--unchanged", "--changed", "x"),
+            ("--step", "warm-up", "--worktree", "w", "--changed", ""),
+            ("--step", "warm-up", "--worktree", "w", "--changed", "  "),
+            ("--step", "warm-up", "--worktree", " ", "--unchanged"),
+            ("--step", "push", "--worktree", "w", "--unchanged"),
+            ("--worktree", "w", "--unchanged"),
+            ("--step", "commit", "--unchanged"),
+        )
+        for args in refused:
+            with self.subTest(args=args):
+                self.run_cli("hooks", *args, expect=2)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["hooks"], [])
+        self.assertNotIn("hooks", shown["events"])
+
+    def test_hooks_records_do_not_change_missing(self):
+        self.full_task()
+        self.assert_complete()
+        self.hooks("warm-up", ".worktrees/issue-1", ".git/hooks/pre-commit")
+        self.hooks("commit", ".worktrees/issue-1")
+        self.assert_complete()
+
 
 
 if __name__ == "__main__":

@@ -145,13 +145,29 @@ still exist: `sys_session_list(created_by_this_session=true)` and look for
 the title before trying again. Found: use it. Not found: retry under a new
 title. A send that was `queued` was accepted: never resend it.
 
-**Base-checkout check.** Before the first send to a worker, record your
-workspace's HEAD and `git status --porcelain=v1 --untracked-files=all`,
-excluding paths under `.worktrees/`. After every worker turn, compare both.
-Any change: report it to the user with the paths, do not revert it
-yourself (you write no code), treat that worker turn as a failure, and
-record `changed (<paths>)` in the run record's `base-checkout` field;
-otherwise record `unchanged`.
+**Dev-environment warm-up.** When the worker will run in a worktree you
+created and its packet runs a command under the manifest's
+`dev_environment.command_prefix` (for example, the check), enter the dev
+environment once there yourself before the first send, with the shared
+hooks hashed immediately before and after, per
+[publishing](../issue-pipeline/references/publishing.md#warm-up-each-fresh-worktree);
+`issue-pipeline` does this for every worktree it creates and records each
+outcome in its task state. A hooks change
+from the warm-up is the prefix's accepted side effect: report it to the
+user as `changed (<paths>)`, do not revert it, and do not count it against
+the worker.
+
+**Base-checkout check.** Before the first send to a worker, and after any
+warm-up, record your workspace's HEAD,
+`git status --porcelain=v1 --untracked-files=all` (excluding paths under
+`.worktrees/`), and the shared hooks hash listing from
+the read-only recipe in
+[publishing](../issue-pipeline/references/publishing.md#dev-environment-hook-rewrites)
+run against the base checkout. After every worker turn, compare all three.
+Any change: report it to the user with the paths (for hooks, the changed
+hook paths), do not revert it yourself (you write no code), treat that
+worker turn as a failure, and record `changed (<paths>)` in the run record's
+`base-checkout` field; otherwise record `unchanged`.
 
 ### Wait for the turn
 

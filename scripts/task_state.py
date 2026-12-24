@@ -8,7 +8,7 @@ State lives outside the target repo and its worktree, under
   issue.md       frozen issue text and design-changing comments
 
 Commands: init, base, freeze-issue, inputs, procedure, check, operator-validation,
-dispatch, run, escalation, head, publish, show, missing. See
+dispatch, run, escalation, hooks, head, publish, show, missing. See
 skills/issue-pipeline/references/state.md.
 """
 
@@ -64,6 +64,9 @@ ESCALATION_TRIGGERS = (
     "second-fix-cycle",
     "hard-at-intake",
 )
+# Conductor steps that run the dev-environment prefix and hash the shared git
+# hooks before and after (skills/issue-pipeline/references/publishing.md).
+HOOK_STEPS = ("warm-up", "commit")
 
 
 class StateError(Exception):
@@ -140,6 +143,7 @@ def replay(events, repo, task):
         "dispatches": [],
         "runs": [],
         "escalations": [],
+        "hooks": [],
         "head": None,
         "publish": None,
         "events": [],
@@ -240,6 +244,17 @@ def replay(events, repo, task):
                     "from": event["from"],
                     "to": event["to"],
                     "trigger": event["trigger"],
+                }
+            )
+        elif kind == "hooks":
+            summary["hooks"].append(
+                {
+                    "seq": seq,
+                    "at": event["at"],
+                    "step": event["step"],
+                    "worktree": event["worktree"],
+                    "outcome": event["outcome"],
+                    "changed": event.get("changed", []),
                 }
             )
         elif kind == "head":
@@ -939,6 +954,36 @@ def cmd_escalation(args):
     return 0
 
 
+def cmd_hooks(args):
+    directory = task_dir(args.root, args.repo, args.task)
+    read_events(directory)
+    if args.step not in HOOK_STEPS:
+        raise StateError(f"--step must be one of {', '.join(HOOK_STEPS)}")
+    worktree = args.worktree.strip()
+    if not worktree:
+        raise StateError("--worktree must not be empty")
+    if args.unchanged == bool(args.changed):
+        raise StateError("give exactly one of --unchanged or --changed <path>")
+    changed = []
+    for path in args.changed:
+        path = path.strip()
+        if not path:
+            raise StateError("--changed needs a non-empty hook path")
+        if path not in changed:
+            changed.append(path)
+    append_event(
+        directory,
+        {
+            "event": "hooks",
+            "step": args.step,
+            "worktree": worktree,
+            "outcome": "changed" if changed else "unchanged",
+            "changed": changed,
+        },
+    )
+    return 0
+
+
 def cmd_head(args):
     directory = task_dir(args.root, args.repo, args.task)
     read_events(directory)
@@ -1106,6 +1151,30 @@ def build_parser():
     p.add_argument("--to", required=True)
     p.add_argument("--trigger", required=True, choices=ESCALATION_TRIGGERS)
     p.set_defaults(handler=cmd_escalation)
+
+    p = task_parser(
+        sub,
+        "hooks",
+        "record whether a warm-up or commit changed the shared git hooks",
+    )
+    p.add_argument("--step", required=True, choices=HOOK_STEPS)
+    p.add_argument(
+        "--worktree", required=True, help="the worktree the step ran in"
+    )
+    outcome = p.add_mutually_exclusive_group()
+    outcome.add_argument(
+        "--unchanged",
+        action="store_true",
+        help="the hooks hash listing was the same before and after",
+    )
+    outcome.add_argument(
+        "--changed",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="a hook path whose hash changed (repeat for each)",
+    )
+    p.set_defaults(handler=cmd_hooks)
 
     p = task_parser(sub, "head", "record the final head SHA and its tree")
     p.add_argument("--sha", required=True)

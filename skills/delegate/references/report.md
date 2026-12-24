@@ -60,7 +60,7 @@ procedure: <path> at <repo commit> | none (scout) | <path> (no manifest)
 repo: <repo path> base <sha> head <sha>
 refs: fetched | not-refreshed (<reason>) | none; head verified via <method>
 corrections: none | <n>: <one-line cause>; ...
-base-checkout: unchanged | changed (<paths>)   (conductor's check)
+base-checkout: unchanged | changed (<paths>)   (conductor's check: HEAD, status, hooks)
 escalations: none | <from> -> <to>: <trigger>; ...
 END-AGENT-KIT-RUN
 ```
@@ -80,8 +80,10 @@ END-AGENT-KIT-RUN
 - `corrections`: `none` when no correction was sent; otherwise one
   `<n>: <one-line cause>` entry per correction, numbered from 1 and
   separated by `; `.
-- `base-checkout`: `unchanged` when the base checkout's HEAD and status
-  (ignoring paths under `.worktrees/`) matched the snapshot taken before
-  the worker's first send at every turn check; otherwise
-  `changed (<paths>)`, listing the changed paths, or `HEAD` if HEAD moved,
-  comma-separated.
+- `base-checkout`: `unchanged` when the base checkout's HEAD, status
+  (ignoring paths under `.worktrees/`) and shared hooks hash listing matched
+  the snapshot taken before the worker's first send (after any
+  dev-environment warm-up) at every turn check;
+  otherwise `changed (<paths>)`, listing the changed paths (for hooks, the
+  changed hook paths under the shared hooks directory), or `HEAD` if HEAD
+  moved, comma-separated.

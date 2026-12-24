@@ -228,6 +228,32 @@ suffix), so `missing` can match the escalation to the sessions. Each
 trigger except `hard-at-intake` needs evidence recorded before the
 escalation (see `missing`).
 
+### `hooks`
+
+```sh
+task_state.py hooks --repo <owner>/<repo> --task <task> \
+  --step warm-up|commit --worktree <path> \
+  (--unchanged | --changed <hook path> [--changed <hook path>]...)
+```
+
+Records the outcome of one conductor step that runs the dev-environment
+prefix: a `warm-up` of a fresh worktree or the `commit`, with the shared git
+hooks hashed before and after it per
+[publishing](publishing.md#dev-environment-hook-rewrites). `--worktree` is
+the worktree the step ran in, as the conductor names it (for example
+`.worktrees/<task>-review-1`). Give `--unchanged` when the two hash
+listings match, or one `--changed` per hook path whose hash changed,
+appeared or disappeared (duplicates are recorded once). Exactly one of the
+two is required, and empty paths are refused. Record every warm-up and
+commit, unchanged ones too, right after the after-hash: a resuming
+conductor rebuilds the final report and PR body's hooks field from these
+records alone. Records are appended, one per step run; a step run again (a
+second commit, a warm-up redone after a resume) gets its own record.
+`missing` does not require them: whether a warm-up ran depends on the
+manifest, which task state does not read. A step with no record is
+reported as not recorded, never as `none`
+([PR body](publishing.md#open-the-pr)).
+
 ### `head`
 
 ```sh
@@ -259,7 +285,9 @@ task_state.py show --repo <owner>/<repo> --task <task>
 
 Replays `events.jsonl` into one JSON summary: `base`, `issue`, `inputs`,
 `procedures`, `checks`, `operator_validations`, `runs` (one per session),
-`escalations`, `head`, `publish`, plus the list of event types seen. Exits 2 if
+`escalations`, `hooks` (every hooks record in order, with `step`,
+`worktree`, `outcome` and `changed` paths), `head`, `publish`, plus the list
+of event types seen. Exits 2 if
 the task does not exist.
 
 ### `missing`

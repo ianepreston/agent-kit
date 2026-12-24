@@ -63,11 +63,99 @@ read from the procedure worktree at the base commit
 ([hub step 2.3](../SKILL.md#2-worktree-and-procedures)), not from the
 changed tree.
 
+### Dev-environment hook rewrites
+
+`dev_environment.command_prefix` is never skipped. Entering that environment
+can run a hook installer (for example, a dev shell's git-hooks.nix hook) that
+rewrites the **shared** git hooks directory resolved from the checkout —
+normally `<checkout>/.git/hooks/`, even when the commit runs in a linked task
+worktree — or `core.hooksPath` when it is set. It can also point the base
+checkout's hooks at the worktree's hook configuration. That rewrite is an
+accepted side effect of the manifest prefix; the conductor reports it and
+never reverts it or edits the shared hooks itself.
+
+Up to and including the commit, the conductor itself runs the prefix in
+exactly two steps, each a command in a worktree rather than code it writes: the
+[warm-up](#warm-up-each-fresh-worktree) of each fresh worktree before a
+worker runs in it, and the [commit](#around-the-commit). It hashes the
+shared hooks directory immediately before and after each. The hash recipe
+is read-only, resolves the directory from the linked worktree and respects
+`core.hooksPath`, and prints to stdout: never write its output to a file.
+A missing or empty hooks directory still exits 0:
+
+```sh
+cd <worktree> &&
+hooks="$(git rev-parse --path-format=absolute --git-path hooks)" &&
+if [ -d "$hooks" ]; then
+  printf 'hooks-dir: %s\n' "$hooks" &&
+  find "$hooks" -mindepth 1 -maxdepth 1 -type f -print0 |
+    LC_ALL=C sort -z | xargs -0 -r sha256sum --
+else
+  printf 'hooks-dir-missing: %s\n' "$hooks"
+fi
+```
+
+Compare the before and after stdout listings of a step and record the
+outcome in task state right away, unchanged ones too, with
+[`task_state hooks`](state.md#hooks): `--unchanged` when they match, or one
+`--changed <path>` per hook path whose hash changed, appeared or
+disappeared:
+
+```sh
+python3 "<kit>/scripts/task_state.py" hooks --repo <owner>/<repo> \
+  --task <task> --step warm-up|commit --worktree .worktrees/<name> \
+  --unchanged
+```
+
+Task state is the record: the final report and PR body's hooks field (see
+[After publication](#after-publication) and [Open the PR](#open-the-pr))
+are built from `task_state show`'s `hooks` list, so a conductor that
+resumes the task reports what an earlier one saw. A rewrite by either step
+is reported as `changed (<paths>)`, not reverted, and does not undo the
+step.
+
+#### Warm up each fresh worktree
+
+When the manifest has `dev_environment.command_prefix`, a worker can enter
+the dev environment (for example, the check runs under the prefix when
+`apply_to_check` is `true`), and the first entry in a fresh worktree is the
+one likely to rewrite the shared hooks. So the conductor makes that first
+entry itself, before the first send to a worker in each worktree it creates
+for the task: the task worktree
+([hub step 2.5](../SKILL.md#2-worktree-and-procedures)), before the
+implement packet, and each review and validate worktree, before that
+worker's packet. In that worktree:
+
+1. Run the hash recipe (before).
+2. Enter the dev environment once and leave it:
+
+   ```sh
+   (cd <worktree> && <command_prefix> true)
+   ```
+
+   A non-zero exit is a broken dev environment: stop and report the exact
+   command and its output as a blocker; do not dispatch into that worktree.
+3. Run the hash recipe again (after), compare, and record the outcome
+   (`--step warm-up --worktree <worktree>`). A change is the accepted side
+   effect: record and report it as above, never revert it.
+4. Only then take `delegate`'s
+   [base-checkout snapshot](../../delegate/SKILL.md#5-dispatch) for the
+   worker, so it already holds the warmed-up hooks. A hooks change during a
+   worker turn after the warm-up still fails that turn, as the base-checkout
+   check says.
+
+#### Around the commit
+
+Run the hash recipe immediately before the commit and again after it.
+
 After the commit:
 
 - `git -C <worktree> status --porcelain=v1 --untracked-files=all` must be
   clean; a pre-commit hook that modifies files changes the tree, so stop,
   re-snapshot, review and validate the new tree before publishing.
+- Compare the before/after [shared hooks hash](#dev-environment-hook-rewrites)
+  and record the outcome (`--step commit --worktree <worktree>`); report any
+  change as `changed (<paths>)`, do not revert it.
 - Record the final head and its tree:
   `task_state head --sha <sha> --tree <tree>`.
 - The committed tree must equal the reviewed tree. If not, stop and report.
@@ -132,6 +220,14 @@ PR reports how the change was made:
   example an absolute home-directory path), replace only that field's
   value with a neutral form (a path relative to the checkout) and say so.
   Never drop the resolved models, mismatches, corrections or escalations.
+- **Dev-environment hooks**: built from `task_state show`'s `hooks`
+  records of the [warm-ups](#warm-up-each-fresh-worktree) and the
+  [commit](#around-the-commit). `none` when the commit and every warm-up
+  that ran have an `unchanged` record; otherwise `changed (<paths>)` for
+  each step recorded as changed, naming the step (warm-up of which
+  worktree, or commit). A step that ran with no record (for example the
+  commit after a takeover) is `not recorded`, never `none`. Report a
+  rewrite without reverting it.
 
 The draft body the critic privacy-scans includes the run records known at
 review time; after review, add only the later `AGENT-KIT-RUN` blocks, the
@@ -173,8 +269,10 @@ change the published tree unasked.
 ## After publication
 
 Delete nothing. Leave the worktree in place and report its path. Report the
-PR URL, reviewed head/tree, published head/tree and whether they match, the
-checks and validation evidence, review verdicts, remaining limits and any
+PR URL, reviewed head/tree, published head/tree and whether they match,
+shared-hook changes from the warm-ups and the commit as the PR body's
+hooks field gives them (from task state), the checks and validation
+evidence, review verdicts, remaining limits and any
 conditions the repo requires before merge (CI, generated files, affected
 Linux checks, pending live validation). Human merging is the default; the
 pipeline never merges.
