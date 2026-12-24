@@ -108,6 +108,9 @@ python3 "<kit>/scripts/task_state.py" hooks --repo <owner>/<repo> \
   --unchanged
 ```
 
+The [warm-up helper](#warm-up-each-fresh-worktree) runs this recipe and
+records its outcome itself; the commit step records with the command above.
+
 Task state is the record: the final report and PR body's hooks field (see
 [After publication](#after-publication) and [Open the PR](#open-the-pr))
 are built from `task_state show`'s `hooks` list, so a conductor that
@@ -125,15 +128,13 @@ entry itself, before the first send to a worker in each worktree it creates
 for the task: the task worktree
 ([hub step 2.5](../SKILL.md#2-worktree-and-procedures)), before the
 implement packet, and each review and validate worktree, before that
-worker's packet. In that worktree:
+worker's packet, by `pipeline.py task-prep`, `review-prep` or
+`validate-prep` (or `pipeline.py warm-up` for an existing worktree). In
+that worktree they:
 
 1. Run the hash recipe (before).
 2. Enter the dev environment once and leave it:
-
-   ```sh
-   (cd <worktree> && <command_prefix> true)
-   ```
-
+   `(cd <worktree> && <command_prefix> true)`.
    A non-zero exit is a broken dev environment: stop and report the exact
    command and its output as a blocker; do not dispatch into that worktree.
 3. Run the hash recipe again (after), compare, and record the outcome

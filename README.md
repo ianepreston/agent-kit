@@ -57,7 +57,7 @@ Design and order of work: ianepreston/nixos#1491.
   `delegate`.
 - `skills/issue-pipeline/references/`: publication rules
   (`publishing.md`), review packet and delta-review rules (`review.md`),
-  and task state layout and CLI (`state.md`).
+  and task state layout, CLI and prep helpers (`state.md`).
 - `skills/factory/references/`: batch state, claims, caps and takeover
   (`queue.md`), statuses, decision packets, resume and PR-state reconcile
   (`resume.md`), the ready-to-merge gate and manifest `readiness` conditions
@@ -67,22 +67,32 @@ Design and order of work: ianepreston/nixos#1491.
   It renders `${AK_KIT}` (this checkout's absolute path) into the
   conductor's prompt so the conductor can run `scripts/task_state.py` from
   any target repo.
-- `scripts/task_state.py`: records issue-pipeline task state (base SHA,
-  frozen issue text and sha256, procedures, checks with exit statuses,
+- `scripts/task_state.py`: records issue-pipeline task state (frozen issue
+  text and sha256 with `intake` or `freeze-issue` and `inputs`, base SHA,
+  procedures (`procedure`/`procedures`), checks with exit statuses,
   operator-run validation events with role `operator`, command, exit status,
   head SHA and optional note, every dispatched worker session and its run
-  record and verdict (imported from the worker's report file with
-  `run --from-report`, optionally importing its `checks:` lines), escalations,
-  shared-hook outcomes, the task's share of
-  the conductor session usage (the session snapshot minus its latest earlier
-  snapshot in the repo's task logs) with the conductor share split from the
-  worker run records where possible, final head/tree, publication and tree
-  match) in an append-only
-  log under `state/tasks/<owner>/<repo>/<task>/`, with `show` and `missing`
+  record and verdict (from a report file with `run --from-report` or
+  `record-turn`, optionally importing its `checks:` lines), escalations
+  (also with `dispatch --escalate-*`), shared-hook outcomes, the task's
+  share of the conductor session usage (the session snapshot minus its
+  latest earlier snapshot in the repo's task logs) with the conductor share
+  split from the worker run records where possible, final head/tree,
+  publication and tree match) in an append-only log under
+  `state/tasks/<owner>/<repo>/<task>/`, with `show` and `missing`
   subcommands (`missing` also checks that every session has its run record,
   the last review approved the final change, each escalation's trigger is on
   record, and a published task has a usage event). `scripts/task_state_test.py`
   tests it.
+- `scripts/pipeline.py`: composite prep helpers the conductor runs from its
+  shell: `task-prep` (task and procedure worktrees, base record, task
+  worktree warm-up), `warm-up` (shared-hooks hash before/after, dev-env
+  entry, hooks record), `snapshot` (snapshot SHA and tree of a worktree's
+  uncommitted work), `review-prep` (review worktree at a snapshot, warm-up,
+  snapshot SHA and tree) and `validate-prep` (detached validate worktree,
+  warm-up, approved tree). It writes only worktrees/git objects and task
+  state under `state/`, takes input on stdin and records hook outcomes with
+  the shared-hooks recipe. `scripts/pipeline_test.py` tests it.
 - `scripts/batch_state.py`: records serial factory batch state (plan metadata
   and cap, `issue:<n>` claims and task names, per-issue statuses with resume
   conditions, supervisor takeover, `gh` PR-state reconcile input,

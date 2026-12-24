@@ -2095,5 +2095,315 @@ class TaskStateTests(unittest.TestCase):
 
 
 
+    # -- composite state helpers -----------------------------------------------
+
+    def test_intake_initializes_freezes_and_copies_for_workers(self):
+        inputs = Path(self.temp.name) / "checkout" / ".worktrees" / "issue-1.inputs"
+        process = self.run_cli(
+            "intake",
+            "--input",
+            "-",
+            "--source",
+            "https://example.invalid/issues/1",
+            "--comment",
+            "cmt_2",
+            "--comment",
+            "cmt_1",
+            "--comment",
+            "cmt_2",
+            "--dir",
+            str(inputs),
+            stdin="Issue title\n\nIssue body\n",
+        )
+        result = json.loads(process.stdout)
+        content = b"Issue title\n\nIssue body\n"
+        digest = hashlib.sha256(content).hexdigest()
+        self.assertEqual(result["sha256"], digest)
+        self.assertEqual(result["comments"], ["cmt_2", "cmt_1"])
+        self.assertEqual((inputs / "issue.md").read_bytes(), content)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"], ["init", "issue", "inputs"])
+        self.assertEqual(shown["issue"]["sha256"], digest)
+        self.assertEqual(shown["issue"]["comments"], ["cmt_2", "cmt_1"])
+        self.assertEqual(shown["inputs"]["file"], str((inputs / "issue.md").resolve()))
+        self.run_cli(
+            "intake",
+            "--input",
+            "-",
+            "--dir",
+            str(inputs),
+            stdin="Issue title\n\nIssue body\n",
+            expect=2,
+        )
+        self.assertEqual(json.loads(self.run_cli("show").stdout)["events"], shown["events"])
+
+    def test_intake_refuses_bad_input_and_differing_existing_copy(self):
+        inputs = Path(self.temp.name) / "inputs"
+        self.run_cli(
+            "intake", "--input", "-", "--dir", str(inputs), stdin="", expect=2
+        )
+        inputs.mkdir(parents=True)
+        (inputs / "issue.md").write_text("different text", encoding="utf-8")
+        process = self.run_cli(
+            "intake",
+            "--input",
+            "-",
+            "--dir",
+            str(inputs),
+            stdin="new text",
+            expect=2,
+        )
+        self.assertIn("exists with different content", process.stderr)
+        self.run_cli("show", expect=2)
+
+    def test_procedures_records_every_phase_in_one_call(self):
+        self.init_task()
+        pairs = (
+            ("implement", "skills/implement/SKILL.md"),
+            ("review", "skills/review/SKILL.md"),
+            ("validate", "skills/validate/SKILL.md"),
+            ("publish", "skills/publish/SKILL.md"),
+        )
+        args = []
+        for phase, path in pairs:
+            args += ["--procedure", f"{phase}={path}"]
+        args += ["--repo-commit", BASE]
+        result = json.loads(self.run_cli("procedures", *args).stdout)
+        self.assertEqual(set(result), {phase for phase, _ in pairs})
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"].count("procedure"), 4)
+        self.assertEqual(
+            [(phase, shown["procedures"][phase]["path"]) for phase, _ in pairs],
+            list(pairs),
+        )
+        for bad in (
+            (),
+            ("--procedure", "implement", "--repo-commit", BASE),
+            ("--procedure", "deploy=skills/x.md", "--repo-commit", BASE),
+            ("--procedure", "implement=", "--repo-commit", BASE),
+            (
+                "--procedure",
+                "implement=a",
+                "--procedure",
+                "implement=b",
+                "--repo-commit",
+                BASE,
+            ),
+            ("--procedure", "implement=a", "--repo-commit", "main"),
+        ):
+            with self.subTest(bad=bad):
+                self.run_cli("procedures", *bad, expect=2)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"].count("procedure"), 4)
+
+    def test_dispatch_can_record_its_escalation_before_it(self):
+        self.init_task()
+        args = (
+            "--session",
+            "conv_3",
+            "--agent",
+            "builder-strong",
+            "--phase",
+            "implement",
+            "--title",
+            "escalated fix",
+            "--escalate-from",
+            "builder",
+            "--escalate-to",
+            "builder-strong",
+            "--trigger",
+            "blocking-finding",
+        )
+        self.run_cli("dispatch", *args)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"], ["init", "base", "escalation", "dispatch"])
+        self.assertEqual(
+            shown["escalations"][0]["trigger"], "blocking-finding"
+        )
+        self.assertEqual(shown["dispatches"][0]["session"], "conv_3")
+        self.run_cli("dispatch", *args)
+        self.assertEqual(json.loads(self.run_cli("show").stdout)["events"].count("escalation"), 1)
+        process = self.run_cli(
+            "dispatch",
+            "--session",
+            "conv_4",
+            "--agent",
+            "builder",
+            "--phase",
+            "implement",
+            "--title",
+            "partial",
+            "--escalate-from",
+            "builder",
+            expect=2,
+        )
+        self.assertIn("go together", process.stderr)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(len(shown["dispatches"]), 1)
+        process = self.run_cli(
+            "dispatch",
+            "--session",
+            "conv_3",
+            "--agent",
+            "builder-strong",
+            "--phase",
+            "implement",
+            "--title",
+            "escalated fix",
+            "--escalate-from",
+            "builder",
+            "--escalate-to",
+            "builder-strong",
+            "--trigger",
+            "hard-at-intake",
+            expect=2,
+        )
+        self.assertIn("already dispatched", process.stderr)
+
+    def test_record_turn_records_dispatch_run_and_checks_in_one_call(self):
+        self.init_task()
+        report = Path(self.temp.name) / "conv_1-report.md"
+        report.write_text(
+            factory_report(
+                head="none",
+                checks=[
+                    "checks: scripts/check => exit 0",
+                    "checks: make deploy => deferred: no host",
+                ],
+            ),
+            encoding="utf-8",
+        )
+        self.run_cli(
+            "record-turn",
+            "--session",
+            "conv_1",
+            "--agent",
+            "builder",
+            "--phase",
+            "implement",
+            "--title",
+            "implement-1",
+            "--report",
+            str(report),
+            "--head",
+            SNAP,
+            "--input",
+            "-",
+            stdin=self.block("conv_1", "builder", head=SNAP),
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(
+            shown["events"], ["init", "base", "dispatch", "run", "check", "check"]
+        )
+        self.assertEqual(shown["dispatches"][0]["session"], "conv_1")
+        self.assertEqual(shown["runs"][0]["phase"], "implement")
+        self.assertEqual(shown["runs"][0]["verdict"], "DONE")
+        self.assertEqual(
+            [
+                (
+                    check["command"],
+                    check.get("exit"),
+                    check.get("deferred"),
+                    check["session"],
+                    check["agent"],
+                    check["phase"],
+                    check.get("head"),
+                )
+                for check in shown["checks"]
+            ],
+            [
+                ("scripts/check", 0, None, "conv_1", "builder", "implement", SNAP),
+                ("make deploy", None, "no host", "conv_1", "builder", "implement", SNAP),
+            ],
+        )
+
+    def test_record_turn_uses_an_existing_dispatch_without_dispatch_flags(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        report = Path(self.temp.name) / "conv_1-report.md"
+        report.write_text(factory_report(), encoding="utf-8")
+        self.run_cli(
+            "record-turn",
+            "--report",
+            str(report),
+            "--input",
+            "-",
+            stdin=self.block("conv_1", "builder"),
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"], ["init", "base", "dispatch", "run"])
+        self.assertEqual(shown["runs"][0]["verdict"], "DONE")
+        self.assertEqual(shown["checks"], [])
+
+    def test_record_turn_validates_before_appending_dispatch_or_run(self):
+        self.init_task()
+        report = Path(self.temp.name) / "conv_2-report.md"
+        report.write_text("no report block\n", encoding="utf-8")
+        process = self.run_cli(
+            "record-turn",
+            "--session",
+            "conv_2",
+            "--agent",
+            "builder",
+            "--phase",
+            "implement",
+            "--title",
+            "implement-2",
+            "--report",
+            str(report),
+            "--input",
+            "-",
+            stdin=self.block("conv_2", "builder"),
+            expect=2,
+        )
+        self.assertIn("no FACTORY-REPORT block", process.stderr)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["dispatches"], [])
+        self.assertEqual(shown["runs"], [])
+        self.assertEqual(shown["checks"], [])
+        good_report = Path(self.temp.name) / "conv_3-report.md"
+        good_report.write_text(factory_report(), encoding="utf-8")
+        process = self.run_cli(
+            "record-turn",
+            "--session",
+            "conv_3",
+            "--agent",
+            "builder",
+            "--phase",
+            "implement",
+            "--title",
+            "implement-3",
+            "--report",
+            str(good_report),
+            "--input",
+            "-",
+            stdin=self.block("conv_4", "builder"),
+            expect=2,
+        )
+        self.assertIn("does not match --session", process.stderr)
+        self.dispatch("conv_3", "builder", "implement")
+        process = self.run_cli(
+            "record-turn",
+            "--session",
+            "conv_3",
+            "--agent",
+            "critic",
+            "--phase",
+            "review",
+            "--title",
+            "implement-3",
+            "--report",
+            str(good_report),
+            "--input",
+            "-",
+            stdin=self.block("conv_3", "builder"),
+            expect=2,
+        )
+        self.assertIn("does not match the dispatched agent", process.stderr)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"], [])
+        self.assertEqual(shown["checks"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

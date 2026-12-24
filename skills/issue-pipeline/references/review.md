@@ -8,41 +8,36 @@ the snapshot revision, the packet and fix-cycle rules.
 Workers leave edits uncommitted. Turn the worktree into a reviewable
 revision with the snapshot recipe of the repo's review procedure
 (`phases.review`, read in the procedure worktree at the base commit) when
-it has one, or this generic recipe. It builds a commit from a temporary
-index seeded by copying the worktree's real index into a private directory,
-so staged removals and other index-only changes are in the snapshot. It
-moves no ref or index entry, prints only the snapshot SHA, and exits
-non-zero if any git step fails. Dispatch the review only after it exits 0:
+it has one, or the generic
+`python3 "<kit>/scripts/pipeline.py" snapshot --worktree .worktrees/<task>`,
+run as soon as each implement report is collected
+([step 3.4](../SKILL.md#3-implement)). The generic snapshot builds a commit
+from a temporary index seeded by copying the worktree's real index into a
+private directory, so staged removals and other index-only changes are in
+the snapshot. It moves no ref or index entry, prints the snapshot SHA and
+tree ([state](state.md#prep-helpers-scriptspipelinepy)), and exits non-zero
+if any git step fails. Then pass that SHA to `review-prep`, which creates
+and warms the review worktree; dispatch the review only after it exits 0:
 
 ```sh
-(d=$(mktemp -d) || exit
-  cp "$(git -C <worktree> rev-parse --path-format=absolute --git-path index)" "$d/index" &&
-    export GIT_INDEX_FILE="$d/index" &&
-    git -C <worktree> add -A &&
-    t=$(git -C <worktree> write-tree) &&
-    git -C <worktree> commit-tree -p HEAD -m 'review snapshot' "$t"
-  s=$?; rm -r -- "$d"; exit "$s")
+python3 "<kit>/scripts/pipeline.py" review-prep --repo <owner>/<repo> \
+  --task <task> --checkout <checkout> --worktree .worktrees/<task> \
+  --snapshot <snapshot> --cycle <n> [--prefix "<command_prefix>"]
 ```
 
 Record the snapshot SHA as the reviewed head for this cycle and its tree
-(`git -C <worktree> rev-parse <snapshot>^{tree}`). A later edit is a new
+(both helpers print it). A later edit is a new
 snapshot and a new review.
 
 ## Review worktree
 
 The snapshot moves no ref: the task worktree's HEAD is still the base, and
-the critic refuses a worktree whose HEAD is not its packet's head. Give each
-review cycle `<n>` its own throwaway detached worktree at the snapshot, as
-`delegate`'s [step 3](../../delegate/SKILL.md#3-prepare-where-it-runs)
-does for a review:
-
-```sh
-git -C <checkout> worktree add --detach .worktrees/<task>-review-<n> <snapshot>
-```
-
-The worktree's HEAD keeps the snapshot commit reachable while it exists.
-After the report is collected and the critic session is no longer running,
-remove it with `git -C <checkout> worktree remove .worktrees/<task>-review-<n>`
+the critic refuses a worktree whose HEAD is not its packet's head. Each
+review cycle `<n>` gets its own throwaway detached worktree at the snapshot:
+`review-prep` creates `.worktrees/<task>-review-<n>`. The worktree's HEAD
+keeps the snapshot commit reachable while it exists. After the report is
+collected and the critic session is no longer running, remove it with
+`git -C <checkout> worktree remove .worktrees/<task>-review-<n>`
 ([`delegate` step 8](../../delegate/SKILL.md#8-report-and-clean-up)); a
 refusal means something wrote to it: keep it and report its
 `git status --short`. Keep the snapshot SHAs in task state and the report:

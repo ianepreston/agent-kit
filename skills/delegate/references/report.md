@@ -95,7 +95,7 @@ the line. In `issue-pipeline`, `task_state.py run --from-report <path>` takes
 the verdict from the report file and, when the report's `head` names a SHA,
 requires it to equal this record's `repo:` head. A report `head: none` is not
 compared: for an implementer with uncommitted edits the record's `repo:` head
-is the conductor's snapshot SHA. A review report always names its SHA, so it
+is the conductor's snapshot SHA (`pipeline.py snapshot`). A review report always names its SHA, so it
 is always compared.
 
 ```text
@@ -139,3 +139,44 @@ END-AGENT-KIT-RUN
   otherwise `changed (<paths>)`, listing the changed paths (for hooks, the
   changed hook paths under the shared hooks directory), or `HEAD` if HEAD
   moved, comma-separated.
+
+## Base-checkout check
+
+Before the first send to a worker, and after any warm-up, snapshot the
+conductor's workspace (the base checkout):
+
+- HEAD: `git -C <checkout> rev-parse HEAD`;
+- status: `git -C <checkout> status --porcelain=v1 --untracked-files=all`,
+  ignoring paths under `.worktrees/`;
+- shared hooks hash listing: the read-only recipe in
+  [publishing](../issue-pipeline/references/publishing.md#dev-environment-hook-rewrites)
+  run against the base checkout (stdout only).
+
+Compare all three after every worker turn. Any change: report it to the
+user with the paths (for hooks, the changed hook paths), do not revert it
+yourself (the conductor writes no code), treat that worker turn as a
+failure, and record `changed (<paths>)` in the run record's `base-checkout`
+field; otherwise record `unchanged`. A HEAD move is recorded as `HEAD`; a
+warm-up taken before the snapshot belongs in the snapshot.
+
+## Refs
+
+Resolve base and head from freshly fetched refs. Check the fetch's exit
+status every time: a non-zero exit is a failed refresh, not an empty answer.
+Record the result in `refs` above, including a base branch tip that could
+not be refreshed.
+
+- **Fetch succeeded**: resolve from `origin/...`. For a PR take
+  `baseRefName`, `headRefOid`, `body` and `url` from
+  `gh pr view <N> --json …`; base is
+  `git merge-base origin/<baseRefName> <head>`.
+- **Fetch failed** (for example ssh needs a key PIN, or git config rewrites
+  an https URL to ssh): do not continue on local refs as if they were fresh.
+  Fall back to `gh`, which uses the gh token rather than ssh: take
+  `headRefOid` and `baseRefName` from
+  `gh pr view <N> --json headRefOid,baseRefName`, and confirm the head
+  commit exists with `gh api repos/<o>/<r>/commits/<sha>` or
+  `gh pr checkout` in the worktree. If the head SHA `gh` reports is not
+  present locally, stop and report it as a blocker; do not review a
+  different commit. Resolve base from the local `origin/<baseRefName>` and
+  record that its tip could not be refreshed.
