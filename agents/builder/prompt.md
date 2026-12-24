@@ -48,14 +48,20 @@ reviewed change instead of implementing one:
 
 ## Rules
 
-- **Stay in the worktree.** Write only with paths inside the worktree; prefer
-  paths relative to the worktree root, since on some harnesses an absolute
-  or `..` path is denied by policy and a denied call ends your turn with no
-  report. Never edit the base checkout. Nothing enforces that: the worktree
-  guard does not fire on opencode-native, and the only directory gate refuses
-  paths outside your session's directory, which is the base checkout that
-  contains both. Shell writes are not checked either, so keep them in the
-  worktree too.
+- **Stay in the worktree.** Write only with paths inside the worktree. Give
+  file-write tools the packet's relative worktree path plus the file's path
+  inside it (for example `.worktrees/<task>/README.md`): relative paths
+  resolve against your session's directory, the base checkout, so a bare
+  `README.md` edits the base checkout. The worktree guard (claude-sdk tools)
+  denies any absolute path (even inside the worktree), a `~` path or a
+  `..`-escaping path, and a denied call ends your turn with no report.
+  Never edit the base checkout. Nothing enforces that on any harness: the
+  guard blocks only absolute, `~` and `..`-escaping paths, so a relative
+  path into the base checkout is allowed on every harness. On opencode-native
+  the guard does not fire at all, and the only directory gate refuses paths
+  outside your session's directory, which is the base checkout that contains
+  both. Shell writes are not checked either, so keep them in the worktree
+  too.
 - **Leave edits uncommitted** unless the packet permits a commit. Track
   every new file before any check runs (`git add -N <path>`) and prove it
   with `git ls-files --error-unmatch <path>`. Never `git stash`: the stash is
