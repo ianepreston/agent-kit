@@ -5,7 +5,9 @@ agent-kit's prompts and skills name a **phase**; the manifest maps it to the
 repo's own procedure. An eval can then supply a different procedure layer
 on top of older code without touching agent-kit.
 
-`delegate` reads `version`, `agents_md` and `phases`. `issue-pipeline` also
+`delegate` reads `version`, `agents_md` and `phases`, and
+`dev_environment.command_prefix` when a packet runs a command under it.
+`issue-pipeline` also
 needs `grants`, `check`, `dev_environment`, `validation_host` and
 `phases.publish`. `factory` also reads `readiness`, `repo`, `publish.account`,
 `labels.operator_required` and `preflight`; `issue-pipeline` run on its own
@@ -78,8 +80,18 @@ readiness:                       # optional: ready-to-merge conditions
   environment, used for `git commit`:
   `<command_prefix> git commit ...` from the worktree. `apply_to_check` is
   optional and defaults to `false`; when `true`, the check command also runs
-  under the prefix. In a v2 manifest, omitting `dev_environment` means plain
-  `git commit`; in a v1 manifest the answer is unknown, so ask.
+  under the prefix. The prefix can run a hook installer in the dev
+  environment (for example, git-hooks.nix in a dev shell) that rewrites the
+  shared git hooks directory (`<checkout>/.git/hooks/`, or `core.hooksPath`
+  when set) even from a linked worktree; that rewrite is an accepted side
+  effect of the prefix. The conductor enters the dev environment once in
+  each fresh worktree before a worker runs there (the warm-up) and commits
+  under the prefix; it hashes the shared hooks directory before and after
+  each and reports any change per
+  [publishing](../../issue-pipeline/references/publishing.md#dev-environment-hook-rewrites),
+  without reverting it or skipping the prefix. In a v2 manifest, omitting
+  `dev_environment` means plain `git commit`; in a v1 manifest the answer is
+  unknown, so ask.
 - `validation_host`: the dev host the `validate` phase deploys to and
   validates on. In a v2 manifest, omitting it means the repo has no dev
   validation host; ask if the validate procedure needs one.

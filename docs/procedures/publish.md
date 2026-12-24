@@ -27,7 +27,9 @@ part of the kit (`delegate:`, `issue-pipeline:`, `task_state:`, `scripts:`,
 saying what changed and why. Keep the message current-state prose, reference
 the issue where useful, and do not add a personal email address or other PII
 to the message or trailers. Stage only reviewed paths; the committed tree
-must equal the reviewed tree.
+must equal the reviewed tree. Hash the shared hooks directory before and
+after the commit per `publishing.md`; report any change as
+`changed (<paths>)` and do not revert it.
 
 ## PR body
 
@@ -43,6 +45,9 @@ Use the `Closes #<N>.` line first, then include:
 - **Run evidence** — every worker session's `AGENT-KIT-RUN` block verbatim
   and each escalation with its trigger, per the publication rules, plus the
   task state path.
+- **Dev-environment hooks** — `none`, or `changed (<paths>)` for the shared
+  hooks changed by each dev-environment warm-up and by the commit, naming
+  the step, per `publishing.md`; reported, not reverted.
 
 Run the privacy scan over the diff, commit message, PR body, run records and
 quoted logs against `AGENTS.md`'s **Public repository: no PII** section

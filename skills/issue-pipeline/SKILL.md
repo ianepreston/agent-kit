@@ -22,8 +22,9 @@ repo's checkout.
 
 Read the target repo's `.agents/factory.yaml` manifest
 ([schema](../delegate/references/manifest.md)) and `AGENTS.md`. `delegate`
-reads only the manifest's `version`, `agents_md` and `phases`; this skill
-also reads the `grants` pointer, `check`, `dev_environment`,
+reads the manifest's `version`, `agents_md` and `phases`, and
+`dev_environment.command_prefix` only for its warm-up; this skill also
+reads the `grants` pointer, `check`, `dev_environment`,
 `validation_host` and `phases.publish`. A version 1 manifest still works
 for `delegate`. Apply the schema's v2 defaults (no `dev_environment`:
 plain `git commit`; no `validation_host`: no dev validation host); for a
@@ -202,6 +203,22 @@ state).
    follow the base versions yourself (for example, the review procedure's
    snapshot recipe). A missing phase or missing field: ask the user, do not
    guess.
+5. **Warm up the dev environment.** When the manifest has
+   `dev_environment.command_prefix`, enter it once in the fresh task
+   worktree before the implement packet is sent, with the shared hooks
+   hashed immediately before and after, per
+   [publishing](references/publishing.md#warm-up-each-fresh-worktree):
+   `(cd <worktree> && <command_prefix> true)`. Record the outcome in task
+   state, unchanged too:
+   `task_state hooks --step warm-up --worktree <worktree> --unchanged`, or
+   `--changed <path>` per changed hook
+   ([state](references/state.md#hooks)). A hooks change from it is the
+   accepted side effect: report it in the final report and PR body as
+   `changed (<paths>)`, never revert it. Take `delegate`'s
+   base-checkout snapshot only after the warm-up. Warm up each review
+   (step 4.2) and validate (step 6.2) worktree the same way before its
+   worker's packet. The warm-ups and the commit (step 7) are the only
+   places you run the prefix yourself.
 
 ## 3. Implement
 
@@ -346,6 +363,7 @@ ask.
 
    Its HEAD is the snapshot, which the critic checks against its packet's
    head; never send a critic to the task worktree, whose HEAD is the base.
+   Warm it up per step 2.5 before the critic's packet.
    Remove it after the report is collected and the session is no longer
    running, per `delegate`
    [step 8](../delegate/SKILL.md#8-report-and-clean-up).
@@ -460,8 +478,8 @@ grants, and reports with `role: validate` and `DONE` or `BLOCKED`.
    git -C <checkout> worktree add --detach .worktrees/<task>-validate-<n> <approved-snapshot>
    ```
 
-   Remove it after the report is collected and the session is no longer
-   running, per `delegate`
+   Warm it up per step 2.5 before the packet. Remove it after the report is
+   collected and the session is no longer running, per `delegate`
    [step 8](../delegate/SKILL.md#8-report-and-clean-up); a refusal means
    the run left files there: keep it and report its `git status --short`.
 3. Packet: a first line saying its purpose is `validate` (the builder's
@@ -514,7 +532,14 @@ Follow [publish](references/publishing.md). In short:
   `git commit`, and a v1 manifest leaves it unknown, so ask. The message
   goes on stdin:
   `<command_prefix> git commit -F - <<'EOF'` from the worktree. Stage only
-  reviewed paths; no stash, amend, rebase or force-push. Record
+  reviewed paths; no stash, amend, rebase or force-push. The prefix can
+  rewrite the shared hooks directory (an accepted side effect): hash it
+  before and after the commit with the recipe in
+  [publishing](references/publishing.md#dev-environment-hook-rewrites),
+  record the outcome with `task_state hooks --step commit`, report any
+  change as `changed (<paths>)` in the final report and PR body alongside
+  the warm-ups' records (step 2.5), and never revert it. Build that hooks
+  field from `task_state show`'s `hooks` list. Record
   `head --sha <sha> --tree <tree>`; the committed tree must equal the
   reviewed tree.
 - Before any push, run `ssh -o BatchMode=yes -O check git@github.com`. If
@@ -538,7 +563,10 @@ Report each worker turn as `delegate`
 [step 8](../delegate/SKILL.md#8-report-and-clean-up) requires (its report,
 `FACTORY-REPORT` verbatim, and the session's `AGENT-KIT-RUN` block). At the
 end give the user: the task and PR URL (or where it stopped), reviewed
-head/tree and published head/tree with the match result, checks with exit
+head/tree and published head/tree with the match result, shared-hook
+changes from the warm-ups and the commit (the hooks field built from task
+state's `hooks` records, per
+[publishing](references/publishing.md#open-the-pr)), checks with exit
 statuses, review verdicts and models, validation outcome and limits, every
 escalation with its trigger, remaining conditions (CI, generated files,
 affected checks, deferred validation), the task worktree path, and the task
