@@ -8,7 +8,7 @@ State lives outside the target repo and its worktree, under
   issue.md       frozen issue text and design-changing comments
 
 Commands: init, base, freeze-issue, inputs, procedure, check, operator-validation,
-dispatch, run, escalation, hooks, head, publish, show, missing. See
+dispatch, run, escalation, hooks, usage, head, publish, show, missing. See
 skills/issue-pipeline/references/state.md.
 """
 
@@ -67,6 +67,10 @@ ESCALATION_TRIGGERS = (
 # Conductor steps that run the dev-environment prefix and hash the shared git
 # hooks before and after (skills/issue-pipeline/references/publishing.md).
 HOOK_STEPS = ("warm-up", "commit")
+USAGE_TOKEN_RE = re.compile(
+    r"(\d[\d,]*)\s+tokens:\s*(\d[\d,]*)\s+in,\s*(\d[\d,]*)\s+out,"
+    r"\s*(\d[\d,]*)\s+cache read"
+)
 
 
 class StateError(Exception):
@@ -144,6 +148,7 @@ def replay(events, repo, task):
         "runs": [],
         "escalations": [],
         "hooks": [],
+        "usage": None,
         "head": None,
         "publish": None,
         "events": [],
@@ -257,6 +262,15 @@ def replay(events, repo, task):
                     "changed": event.get("changed", []),
                 }
             )
+        elif kind == "usage":
+            summary["usage"] = {
+                "session": event.get("session"),
+                "baseline": event.get("baseline"),
+                "cumulative": event.get("cumulative"),
+                "total": event.get("total"),
+                "by_model": event.get("by_model"),
+                "notes": event.get("notes", []),
+            }
         elif kind == "head":
             summary["head"] = {"sha": event["sha"], "tree": event["tree"]}
         elif kind == "publish":
@@ -387,6 +401,447 @@ def parse_run_fields(items):
         fields[key] = value
     validate_run_fields(fields)
     return fields
+
+
+def usage_tokens(obj, label):
+    """Extract normalized token counts from a usage mapping, or None."""
+    fields = {}
+    found = False
+    for key, out_key in (
+        ("input_tokens", "in"),
+        ("output_tokens", "out"),
+        ("cache_read_input_tokens", "cache_read"),
+        ("total_tokens", "tokens"),
+    ):
+        if key not in obj or obj.get(key) is None:
+            fields[out_key] = None
+            continue
+        value = obj[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise StateError(
+                f"usage {label} {key} must be a non-negative integer, got {value!r}"
+            )
+        fields[out_key] = value
+        found = True
+    if not found:
+        return None
+    for key in ("in", "out", "cache_read"):
+        if fields[key] is None:
+            fields[key] = 0
+    if fields["tokens"] is None:
+        fields["tokens"] = fields["in"] + fields["out"] + fields["cache_read"]
+    return fields
+
+
+def usage_cost(obj, hidden, label):
+    """Return (cost_usd or None, unpriced) for one usage mapping."""
+    value = obj.get("total_cost_usd")
+    if value is None:
+        return None, True
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        raise StateError(
+            f"usage {label} total_cost_usd must be a non-negative number, "
+            f"got {value!r}"
+        )
+    if hidden or value == 0:
+        return None, True
+    return round(float(value), 6), False
+
+
+def parse_usage_input(text):
+    """Parse sys_session_get_info JSON or a usage object.
+
+    Returns (session_id or None, total, by_model), where total and each
+    by_model entry hold `tokens`, `in`, `out`, `cache_read`, `cost_usd` and
+    `unpriced`.
+    """
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise StateError(f"usage input is not valid JSON: {error}")
+    if not isinstance(data, dict):
+        raise StateError("usage input must be a JSON object")
+    session = None
+    if isinstance(data.get("session_id"), str) and data["session_id"].strip():
+        session = data["session_id"].strip()
+    if "usage" in data:
+        usage = data["usage"]
+        if not isinstance(usage, dict):
+            raise StateError("usage input has no usage object")
+    else:
+        usage = data
+    hidden = usage.get("cost_hidden", False)
+    if not isinstance(hidden, bool):
+        raise StateError("usage cost_hidden must be true or false")
+    raw_models = usage.get("by_model")
+    if not isinstance(raw_models, dict) or not raw_models:
+        raise StateError("usage input needs a non-empty by_model object")
+    by_model = {}
+    for model, obj in raw_models.items():
+        if not isinstance(model, str) or not model.strip():
+            raise StateError(f"usage model name must be non-empty, got {model!r}")
+        if not isinstance(obj, dict):
+            raise StateError(f"usage model {model!r} must be an object")
+        tokens = usage_tokens(obj, f"model {model!r}")
+        if tokens is None:
+            raise StateError(f"usage model {model!r} has no token counts")
+        cost, unpriced = usage_cost(obj, hidden, f"model {model!r}")
+        if tokens["tokens"] <= 0 and cost is None:
+            continue
+        by_model[model] = {
+            **tokens,
+            "cost_usd": cost,
+            "unpriced": unpriced,
+        }
+    if not by_model:
+        raise StateError("usage input has no model tokens or cost")
+    total_tokens = usage_tokens(usage, "total")
+    if total_tokens is None:
+        total_tokens = {
+            key: sum(entry[key] for entry in by_model.values())
+            for key in ("tokens", "in", "out", "cache_read")
+        }
+    if "total_cost_usd" in usage:
+        total_cost, total_unpriced = usage_cost(usage, hidden, "total")
+    else:
+        priced = [
+            entry["cost_usd"]
+            for entry in by_model.values()
+            if entry["cost_usd"] is not None
+        ]
+        any_unpriced = any(entry["unpriced"] for entry in by_model.values())
+        if priced and not any_unpriced:
+            total_cost, total_unpriced = round(sum(priced), 6), False
+        else:
+            total_cost, total_unpriced = None, True
+    total = {
+        **total_tokens,
+        "cost_usd": total_cost,
+        "unpriced": total_unpriced,
+    }
+    return session, total, by_model
+
+
+def parse_run_usage(value):
+    """Parse a run record's `usage` field into per-model entries."""
+    entries = []
+    for part in (value or "").split(";"):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        model, rest = (piece.strip() for piece in part.split("=", 1))
+        if not model or not rest:
+            continue
+        if rest.startswith("$"):
+            try:
+                cost = float(rest[1:].strip())
+            except ValueError:
+                continue
+            if cost < 0:
+                continue
+            entries.append(
+                {
+                    "model": model,
+                    "cost_usd": round(cost, 6),
+                    "tokens": None,
+                    "in": None,
+                    "out": None,
+                    "cache_read": None,
+                }
+            )
+        elif rest.startswith("unpriced"):
+            match = USAGE_TOKEN_RE.search(rest)
+            if match:
+                numbers = [
+                    int(match.group(index).replace(",", ""))
+                    for index in range(1, 5)
+                ]
+            else:
+                numbers = [
+                    int(word)
+                    for word in rest.replace(":", " ").replace(",", " ").split()
+                    if word.isdigit()
+                ]
+            if len(numbers) < 4:
+                continue
+            entries.append(
+                {
+                    "model": model,
+                    "cost_usd": None,
+                    "tokens": numbers[0],
+                    "in": numbers[1],
+                    "out": numbers[2],
+                    "cache_read": numbers[3],
+                }
+            )
+    return entries
+
+
+def split_worker_usage(by_model, run_usage_values, notes=None):
+    """Split worker run-record usage out of a session's per-model total.
+
+    Returns (by_model with workers and conductor entries, notes). Fields that
+    cannot be split are None and explained in notes.
+    """
+    grouped = {}
+    for value in run_usage_values:
+        for entry in parse_run_usage(value):
+            grouped.setdefault(entry["model"], []).append(entry)
+    notes = list(notes or [])
+    result = {}
+    for model in sorted(by_model):
+        total = by_model[model]
+        entries = grouped.pop(model, [])
+        count = len(entries)
+        priced = [entry for entry in entries if entry["cost_usd"] is not None]
+        unpriced = [entry for entry in entries if entry["cost_usd"] is None]
+        all_priced = count > 0 and len(priced) == count
+        all_unpriced = count > 0 and len(unpriced) == count
+        if count == 0 or all_unpriced:
+            worker_tokens = sum(entry["tokens"] for entry in entries)
+            worker_in = sum(entry["in"] for entry in entries)
+            worker_out = sum(entry["out"] for entry in entries)
+            worker_cache = sum(entry["cache_read"] for entry in entries)
+        else:
+            worker_tokens = worker_in = worker_out = worker_cache = None
+        if count == 0:
+            worker_cost = 0.0
+        elif all_priced:
+            worker_cost = round(sum(entry["cost_usd"] for entry in priced), 6)
+        else:
+            worker_cost = None
+        workers = {
+            "sessions": count,
+            "tokens": worker_tokens,
+            "in": worker_in,
+            "out": worker_out,
+            "cache_read": worker_cache,
+            "cost_usd": worker_cost,
+        }
+
+        if total["cost_usd"] is None:
+            notes.append(
+                f"model {model} is unpriced: conductor cost share cannot be split"
+            )
+            conductor_cost = None
+        elif count == 0:
+            conductor_cost = total["cost_usd"]
+        elif all_priced:
+            difference = round(total["cost_usd"] - worker_cost, 6)
+            if difference < 0:
+                notes.append(
+                    f"worker cost for model {model} exceeds the session total: "
+                    "conductor cost share cannot be split"
+                )
+                conductor_cost = None
+            else:
+                conductor_cost = difference
+        else:
+            notes.append(
+                f"model {model} has unpriced worker usage: "
+                "conductor cost share cannot be split"
+            )
+            conductor_cost = None
+
+        if count == 0 or all_unpriced:
+            differences = {
+                "tokens": total["tokens"] - worker_tokens,
+                "in": total["in"] - worker_in,
+                "out": total["out"] - worker_out,
+                "cache_read": total["cache_read"] - worker_cache,
+            }
+            if any(value < 0 for value in differences.values()):
+                notes.append(
+                    f"worker tokens for model {model} exceed the session total: "
+                    "conductor token share cannot be split"
+                )
+                conductor_tokens = {
+                    "tokens": None,
+                    "in": None,
+                    "out": None,
+                    "cache_read": None,
+                }
+            else:
+                conductor_tokens = differences
+        else:
+            notes.append(
+                f"model {model} has priced worker usage without a token breakdown: "
+                "conductor token share cannot be split"
+            )
+            conductor_tokens = {
+                "tokens": None,
+                "in": None,
+                "out": None,
+                "cache_read": None,
+            }
+        conductor = {
+            **conductor_tokens,
+            "cost_usd": conductor_cost,
+        }
+        result[model] = {**total, "workers": workers, "conductor": conductor}
+    for model in sorted(grouped):
+        notes.append(
+            f"worker usage for model {model} is not in the session total"
+        )
+    return result, notes
+
+
+USAGE_TOKEN_KEYS = ("tokens", "in", "out", "cache_read")
+
+
+def usage_entry_ok(entry):
+    """True when a stored usage entry has integer tokens and a usable cost."""
+    if not isinstance(entry, dict):
+        return False
+    for key in USAGE_TOKEN_KEYS:
+        value = entry.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return False
+    cost = entry.get("cost_usd")
+    if cost is not None and (
+        isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0
+    ):
+        return False
+    return True
+
+
+def usage_snapshot_ok(snapshot):
+    """True when a stored cumulative snapshot can serve as a baseline."""
+    if not isinstance(snapshot, dict) or not usage_entry_ok(snapshot.get("total")):
+        return False
+    by_model = snapshot.get("by_model")
+    if not isinstance(by_model, dict):
+        return False
+    return all(usage_entry_ok(entry) for entry in by_model.values())
+
+
+def usage_within(earlier, current):
+    """True when every count and priced cost of `earlier` is <= `current`.
+
+    A conductor session's usage only grows, so an earlier snapshot of the
+    same session is contained in every later one.
+    """
+
+    def entry_within(old, new):
+        if any(old[key] > new[key] for key in USAGE_TOKEN_KEYS):
+            return False
+        if old["cost_usd"] is not None and new["cost_usd"] is not None:
+            return old["cost_usd"] <= new["cost_usd"] + 1e-9
+        return True
+
+    if not entry_within(earlier["total"], current["total"]):
+        return False
+    for model, entry in earlier["by_model"].items():
+        if model not in current["by_model"]:
+            if entry["tokens"] > 0 or (entry["cost_usd"] or 0) > 0:
+                return False
+            continue
+        if not entry_within(entry, current["by_model"][model]):
+            return False
+    return True
+
+
+def usage_difference(current, earlier, notes):
+    """Return `current - earlier` per model and in total.
+
+    Costs subtract only when both sides are priced; otherwise the difference
+    is unpriced (cost None).
+    """
+
+    def entry_difference(new, old, label):
+        diff = {key: new[key] - (old[key] if old else 0) for key in USAGE_TOKEN_KEYS}
+        if new["cost_usd"] is None:
+            diff["cost_usd"], diff["unpriced"] = None, True
+        elif old is None:
+            diff["cost_usd"], diff["unpriced"] = new["cost_usd"], False
+        elif old["cost_usd"] is None:
+            notes.append(
+                f"{label} is unpriced in the baseline snapshot: "
+                "its cost for this segment cannot be computed"
+            )
+            diff["cost_usd"], diff["unpriced"] = None, True
+        else:
+            diff["cost_usd"] = round(max(new["cost_usd"] - old["cost_usd"], 0), 6)
+            diff["unpriced"] = False
+        return diff
+
+    old_models = earlier["by_model"] if earlier else {}
+    by_model = {}
+    for model in sorted(current["by_model"]):
+        diff = entry_difference(
+            current["by_model"][model], old_models.get(model), f"model {model}"
+        )
+        if diff["tokens"] <= 0 and not diff["cost_usd"]:
+            continue
+        by_model[model] = diff
+    total = entry_difference(
+        current["total"], earlier["total"] if earlier else None, "the total"
+    )
+    return {"total": total, "by_model": by_model}
+
+
+def usage_sum(parts):
+    """Sum usage segments ({"total", "by_model"}) into one usage."""
+
+    def add(entries):
+        summed = {key: sum(entry[key] for entry in entries) for key in USAGE_TOKEN_KEYS}
+        if entries and all(entry["cost_usd"] is not None for entry in entries):
+            summed["cost_usd"] = round(sum(entry["cost_usd"] for entry in entries), 6)
+            summed["unpriced"] = False
+        else:
+            summed["cost_usd"], summed["unpriced"] = None, True
+        return summed
+
+    models = {}
+    for part in parts:
+        for model, entry in part["by_model"].items():
+            models.setdefault(model, []).append(entry)
+    return {
+        "total": add([part["total"] for part in parts]),
+        "by_model": {model: add(models[model]) for model in sorted(models)},
+    }
+
+
+def session_baseline(repo_directory, session, current, notes):
+    """Find the latest earlier usage snapshot of `session` in any task.
+
+    Scans every task log under the repo's state directory (the current task
+    included) and returns (task, event) for the snapshot with the most tokens
+    that `current` still contains, or None.
+    """
+    best = None
+    if not repo_directory.is_dir():
+        return None
+    for path in sorted(repo_directory.iterdir()):
+        if not (path / "events.jsonl").is_file():
+            continue
+        try:
+            events = read_events(path)
+        except StateError as error:
+            notes.append(
+                f"task log {path.name} is unreadable and was not searched for "
+                f"an earlier snapshot of session {session}: {error}"
+            )
+            continue
+        for event in events:
+            if event.get("event") != "usage" or event.get("session") != session:
+                continue
+            snapshot = event.get("cumulative")
+            if not usage_snapshot_ok(snapshot):
+                continue
+            if not usage_within(snapshot, current):
+                notes.append(
+                    f"a snapshot of session {session} in task {path.name} "
+                    f"(at {event.get('at')}) is not contained in this one and "
+                    "is not used as the baseline"
+                )
+                continue
+            key = (snapshot["total"]["tokens"], str(event.get("at", "")))
+            if best is None or key > best[0]:
+                best = (key, path.name, event)
+    if best is None:
+        return None
+    return best[1], best[2]
 
 
 def missing_fields(directory, summary):
@@ -631,6 +1086,8 @@ def missing_fields(directory, summary):
             and publication["reviewed_tree"] != head.get("tree")
         ):
             missing.append("reviewed tree does not match recorded final head tree")
+        if not summary["usage"]:
+            missing.append("conductor usage event (task_state.py usage at publish)")
 
     seen = set()
     unique = []
@@ -1030,6 +1487,76 @@ def cmd_publish(args):
     return 0 if tree_match else 1
 
 
+def cmd_usage(args):
+    directory = task_dir(args.root, args.repo, args.task)
+    events = read_events(directory)
+    if args.input == "-":
+        text = sys.stdin.read()
+    else:
+        text = Path(args.input).read_text(encoding="utf-8")
+    if not text.strip():
+        raise StateError("usage input is empty")
+    parsed_session, total, by_model = parse_usage_input(text)
+    session = args.session if args.session is not None else parsed_session
+    if not session:
+        raise StateError(
+            "usage needs the conductor session id: pass --session or input "
+            "with session_id"
+        )
+    if not SESSION_RE.fullmatch(session):
+        raise StateError(f"usage session id must be one word, got {session!r}")
+    cumulative = {"total": total, "by_model": by_model}
+    notes = []
+    found = session_baseline(directory.parent, session, cumulative, notes)
+    if found:
+        baseline_task, baseline_event = found
+        segment = usage_difference(cumulative, baseline_event["cumulative"], notes)
+        baseline = {
+            "task": baseline_task,
+            "at": baseline_event.get("at"),
+            "tokens": baseline_event["cumulative"]["total"]["tokens"],
+        }
+    else:
+        segment = usage_difference(cumulative, None, notes)
+        baseline = None
+    segments = [
+        event["segment"]
+        for event in events
+        if event.get("event") == "usage"
+        and isinstance(event.get("segment"), dict)
+        and usage_snapshot_ok(event["segment"])
+    ]
+    task_usage = usage_sum(segments + [segment])
+    summary = replay(events, args.repo, args.task)
+    worker_usage = [run.get("usage") for run in summary["runs"]]
+    split_models, notes = split_worker_usage(
+        task_usage["by_model"], worker_usage, notes
+    )
+    event = {
+        "event": "usage",
+        "session": session,
+        "cumulative": cumulative,
+        "baseline": baseline,
+        "segment": segment,
+        "total": task_usage["total"],
+        "by_model": split_models,
+        "notes": notes,
+    }
+    append_event(directory, event)
+    print(
+        json.dumps(
+            {
+                "session": session,
+                "baseline": baseline,
+                "total": task_usage["total"],
+                "by_model": split_models,
+                "notes": notes,
+            }
+        )
+    )
+    return 0
+
+
 def cmd_show(args):
     directory, summary = summarize(args)
     shown = {"state_dir": str(directory)}
@@ -1180,6 +1707,19 @@ def build_parser():
     p.add_argument("--sha", required=True)
     p.add_argument("--tree", required=True)
     p.set_defaults(handler=cmd_head)
+
+    p = task_parser(sub, "usage", "record the conductor session usage at publish")
+    p.add_argument(
+        "--input",
+        required=True,
+        help="sys_session_get_info JSON or its usage object, or - for stdin",
+    )
+    p.add_argument(
+        "--session",
+        help="conductor conversation id (default: the input's session_id; "
+        "one of them is required)",
+    )
+    p.set_defaults(handler=cmd_usage)
 
     p = task_parser(sub, "publish", "record the publication and tree comparison")
     p.add_argument("--pr", required=True)

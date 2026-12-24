@@ -52,7 +52,7 @@ Design and order of work: ianepreston/nixos#1491.
   (`queue.md`), statuses, decision packets, resume and PR-state reconcile
   (`resume.md`), the ready-to-merge gate and manifest `readiness` conditions
   (`ready-to-merge.md`), and the retrospective metrics recipe
-  (`retrospective.md`).
+  (`retrospective.md`) with conductor vs worker usage per task and batch.
 - `install`: preflights every tier the selected agents use, then installs.
   It renders `${AK_KIT}` (this checkout's absolute path) into the
   conductor's prompt so the conductor can run `scripts/task_state.py` from
@@ -61,20 +61,26 @@ Design and order of work: ianepreston/nixos#1491.
   frozen issue text and sha256, procedures, checks with exit statuses,
   operator-run validation events with role `operator`, command, exit status,
   head SHA and optional note, every dispatched worker session and its run
-  record and verdict, escalations, final head/tree, publication and tree
-  match) in an append-only log under `state/tasks/<owner>/<repo>/<task>/`,
-  with `show` and `missing` subcommands (`missing` also checks that every
-  session has its run record, the last review approved the final change, and
-  each escalation's trigger is on record). `scripts/task_state_test.py` tests
-  it.
+  record and verdict, escalations, shared-hook outcomes, the task's share of
+  the conductor session usage (the session snapshot minus its latest earlier
+  snapshot in the repo's task logs) with the conductor share split from the
+  worker run records where possible, final head/tree, publication and tree
+  match) in an append-only
+  log under `state/tasks/<owner>/<repo>/<task>/`, with `show` and `missing`
+  subcommands (`missing` also checks that every session has its run record,
+  the last review approved the final change, each escalation's trigger is on
+  record, and a published task has a usage event). `scripts/task_state_test.py`
+  tests it.
 - `scripts/batch_state.py`: records serial factory batch state (plan metadata
   and cap, `issue:<n>` claims and task names, per-issue statuses with resume
   conditions, supervisor takeover, `gh` PR-state reconcile input,
-  ready-to-merge evidence per head SHA, gate evaluation and completeness
-  check) in an append-only log under `state/batches/<owner>/<repo>/<batch>/`,
-  with `claim`, `stop`, `resume`, `publish`, `done`, `skip`, `takeover`,
-  `pr-state`, `evidence`, `ready`, `show` and `missing` subcommands.
-  `scripts/batch_state_test.py` tests it.
+  ready-to-merge evidence per head SHA, gate evaluation, conductor usage with
+  the conductor share split from the claimed tasks' worker run records where
+  possible, and completeness check) in an append-only log under
+  `state/batches/<owner>/<repo>/<batch>/`, with `claim`, `stop`, `resume`,
+  `publish`, `done`, `skip`, `takeover`, `pr-state`, `evidence`, `ready`,
+  `usage`, `show` and `missing` subcommands. `scripts/batch_state_test.py`
+  tests it.
 - `scripts/skill_frontmatter_test.py`: every `SKILL.md` frontmatter must parse
   as strict YAML with string `name` and `description` (pi rejects what
   Claude Code tolerates). `scripts/check` runs it under the dev shell.

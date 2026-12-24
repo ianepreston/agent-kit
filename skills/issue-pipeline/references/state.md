@@ -17,11 +17,11 @@ kit checkout path is rendered into the conductor's prompt by `install`; use
 that path for `<kit>`. Never edit `events.jsonl` by hand, and never put
 credentials, secret values or private logs in it.
 
-Every command that takes text (`freeze-issue`, `run`) reads it from stdin
-with `--input -`, because the conductor cannot write a file. Feed it with a
-quoted heredoc (`<<'EOF'`, so the shell expands nothing: a `$0.12` in a
-`usage:` line stays as written) whose delimiter does not occur in the text,
-or with a pipe from `gh ... --jq`.
+Every command that takes text (`freeze-issue`, `run`, `usage`) reads it from
+stdin with `--input -`, because the conductor cannot write a file. Feed it with
+a quoted heredoc (`<<'EOF'`, so the shell expands nothing: a `$0.12` in a
+`usage:` line stays as written) whose delimiter does not occur in the text, or
+with a pipe from `gh ... --jq` or a tool result.
 
 Run from any target repo:
 
@@ -277,6 +277,52 @@ published tree with the reviewed tree, not the head SHAs; the command exits
 the verification commands in
 [publication](publishing.md#verify-by-tree-not-by-sha).
 
+### `usage`
+
+```sh
+task_state.py usage --repo <owner>/<repo> --task <task> \
+  --input - [--session <conversation_id>] <<'EOF'
+<sys_session_get_info JSON, or its usage object>
+EOF
+```
+
+Records the conductor session's own usage as an append-only `usage` event.
+Record it at publish, after `task_state publish`. Get the input from
+`sys_session_get_info(session_id=..., include_usage=true)` and pass the whole
+JSON or just its `usage` object on stdin with `--input -` (a file path also
+works, for tests). The conductor session id is required: `--session`, or the
+input's `session_id` when `--session` is absent.
+
+The input is the session's running total (the session plus its sub-agents)
+from its start, so one conductor session that drives several tasks in turn
+(a factory batch) reports every earlier task in it too. The event therefore
+keeps three views:
+
+- `cumulative`: the raw snapshot, `total` and per-model `by_model` tokens
+  (`tokens`, `in`, `out`, `cache_read`) and cost (`cost_usd`, or `null` when
+  the model is unpriced, hidden or cost 0) for the session so far.
+- `baseline` and `segment`: the latest earlier snapshot of the same session
+  in any task log of the repo (this task's included), found as the one with
+  the most tokens that this snapshot still contains, recorded as `task`, `at`
+  and `tokens`; and this snapshot minus it. With no earlier snapshot
+  (`baseline: null`, the usual standalone run of one task per session) the
+  segment is the whole snapshot. A cost difference is `null` when either side
+  is unpriced. An earlier snapshot of the session that this one does not
+  contain is not used and is named in `notes`.
+- `total` and `by_model`: the task's own usage, the sum of the segments of
+  every `usage` event in this task. For each model `by_model` also records
+  `workers` (summed from the latest run record of every worker session in
+  the task) and `conductor` (the task's usage minus its workers).
+
+A field that cannot be split is `null` and named in `notes`: an unpriced
+model has no conductor cost share, a priced run-record line has no token
+breakdown so conductor tokens cannot be split, and worker usage above the
+task's usage is reported instead of going negative. Usage between two
+snapshots belongs to the task that records the later one, so record usage
+whenever a task's work in the session ends (each publish, and again after
+resumed work on an already published task). Recording it again appends a
+later event; `show` exposes the latest.
+
 ### `show`
 
 ```sh
@@ -286,9 +332,11 @@ task_state.py show --repo <owner>/<repo> --task <task>
 Replays `events.jsonl` into one JSON summary: `base`, `issue`, `inputs`,
 `procedures`, `checks`, `operator_validations`, `runs` (one per session),
 `escalations`, `hooks` (every hooks record in order, with `step`,
-`worktree`, `outcome` and `changed` paths), `head`, `publish`, plus the list
-of event types seen. Exits 2 if
-the task does not exist.
+`worktree`, `outcome` and `changed` paths), `usage` (the latest usage event,
+with `session`, `baseline`, `cumulative`, the task's `total` and `by_model`
+including `workers` and `conductor`, and `notes`),
+`head`, `publish`, plus the list of event types seen. Exits 2 if the task does
+not exist.
 
 ### `missing`
 
@@ -344,4 +392,6 @@ stderr and no JSON. It checks:
   - `hard-at-intake`: none needed (the user said so at intake);
 - final head SHA and tree;
 - publication PR URL, published head/tree, reviewed head/tree, tree match
-  true, and a reviewed tree equal to the final head tree.
+  true, and a reviewed tree equal to the final head tree;
+- a conductor usage event at publish: a published task with no `usage` event
+  is missing it (`task_state.py usage`).

@@ -39,6 +39,22 @@ and reports no personal data.
   no dollar cost, and a priced line carries no token breakdown; report both
   and never invent the missing side. `mismatches` counts sessions whose
   intended tier did not match what resolved.
+- **Conductor usage**: the latest `usage` event in each task log
+  (`task_state.py usage`, recorded at publish) and in the batch log
+  (`batch_state.py usage`, recorded at handoff). A task event's `total` and
+  `by_model` are that task's own usage: `task_state.py usage` subtracts the
+  latest earlier snapshot of the same conductor session, so tasks driven in
+  turn by one supervisor session do not include each other; its
+  `cumulative` is the raw session running total and is not a per-task
+  figure. The batch event's `total` is the supervisor session's usage
+  including its sub-agents. `by_model` holds, per model, the `total` tokens
+  and cost plus `workers` (summed from the latest run records of the task's
+  or batch's worker sessions) and `conductor` (the total minus the workers
+  where possible). A conductor
+  field that cannot be split is `null` and explained in `notes` (for
+  example an unpriced model has no cost share, and a priced run-record line
+  has no token breakdown). Report `task_usage` per task and `batch_usage` for
+  the batch next to worker usage; a `null` field is unsplit, never zero.
 
 Timestamps are whole seconds, so small durations round to seconds. State logs
 are append-only; never edit them for a retrospective.
@@ -76,7 +92,33 @@ def ts(value):
     )
 
 
+def usage_summary(event):
+    return {
+        "total": event.get("total"),
+        "by_model": {
+            model: {
+                "total": {
+                    "tokens": entry.get("tokens"),
+                    "in": entry.get("in"),
+                    "out": entry.get("out"),
+                    "cache_read": entry.get("cache_read"),
+                    "cost_usd": entry.get("cost_usd"),
+                    "unpriced": entry.get("unpriced"),
+                },
+                "workers": entry.get("workers"),
+                "conductor": entry.get("conductor"),
+            }
+            for model, entry in sorted(
+                (event.get("by_model") or {}).items()
+            )
+        },
+        "notes": event.get("notes", []),
+    }
+
+
 events = read(batch_log)
+usage_events = [e for e in events if e.get("event") == "usage"]
+batch_usage_event = usage_events[-1] if usage_events else None
 init = next(e for e in events if e["event"] == "init")
 init_at = ts(init["at"])
 last_at = ts(events[-1]["at"])
@@ -86,6 +128,8 @@ open_stop = {}
 end_at = {}
 final_status = {n: "queued" for n in init["issues"]}
 tasks = {}
+task_usage = {}
+usage_missing_tasks = []
 
 
 def close_stop(n, when):
@@ -159,11 +203,14 @@ for n, task in sorted(tasks.items()):
     if not task_log.is_file():
         continue
     runs = {}
+    latest_usage = None
     for e in read(task_log):
         kind = e["event"]
         if kind == "run":
             session = (e["fields"].get("session") or "").split()[0]
             runs[session or e["at"]] = e
+        elif kind == "usage":
+            latest_usage = e
         elif kind == "escalation":
             escalations[e["trigger"]] += 1
         elif kind == "check" and e.get("phase") == "validate":
@@ -178,6 +225,10 @@ for n, task in sorted(tasks.items()):
             validation[key] += 1
         elif kind == "publish":
             trees["tree_match" if e.get("tree_match") else "tree_mismatch"] += 1
+    if latest_usage is None:
+        usage_missing_tasks.append(task)
+    else:
+        task_usage[task] = usage_summary(latest_usage)
     for e in runs.values():
         verdicts[f"{e.get('phase')}:{e.get('verdict')}"] += 1
         if e["fields"].get("mismatch") not in (None, "none"):
@@ -220,6 +271,11 @@ print(
             "usage_by_model": {
                 model: usage[model] for model in sorted(usage)
             },
+            "task_usage": task_usage,
+            "batch_usage": usage_summary(batch_usage_event)
+            if batch_usage_event
+            else None,
+            "usage_missing_tasks": sorted(usage_missing_tasks),
         },
         indent=2,
     )
@@ -228,6 +284,9 @@ PY
 ```
 
 Report the batch dwell, per-issue dwell and statuses, verdict and escalation
-counts, validation and publication outcomes, mismatches, and per-model usage
-including unpriced entries. Do not include personal data from notes or logs;
-model ids, counts and durations are enough.
+counts, validation and publication outcomes, mismatches, per-model worker
+usage including unpriced entries, and `task_usage`/`batch_usage`: conductor
+vs worker tokens and cost per model for each task and the batch, saying when
+a conductor field is `null` (unsplit) and naming `usage_missing_tasks`. Do not
+include personal data from notes or logs; model ids, counts and durations are
+enough.

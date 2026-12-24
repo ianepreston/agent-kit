@@ -6,7 +6,7 @@ State lives under <agent-kit>/state/batches/<owner>/<repo>/<batch>/:
   events.jsonl   append-only events, one JSON object per line
 
 Commands: init, claim, stop, resume, publish, done, skip, takeover, pr-state,
-evidence, ready, show, missing. See skills/factory/references/queue.md.
+evidence, ready, usage, show, missing. See skills/factory/references/queue.md.
 """
 
 import argparse
@@ -16,6 +16,13 @@ import re
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from task_state import (  # noqa: E402
+    StateError as UsageStateError,
+    parse_usage_input,
+    split_worker_usage,
+)
 
 KIT = Path(__file__).resolve().parent.parent
 DEFAULT_ROOT = KIT / "state" / "batches"
@@ -122,6 +129,7 @@ def replay(events, repo, batch):
         "takeovers": [],
         "pr_states": [],
         "evidence": [],
+        "usage": None,
         "events": [],
     }
     for seq, event in enumerate(events):
@@ -234,6 +242,15 @@ def replay(events, repo, batch):
             if "qualifier" in event:
                 item["qualifier"] = event["qualifier"]
             summary["evidence"].append(item)
+        elif kind == "usage":
+            item = {
+                "total": event.get("total"),
+                "by_model": event.get("by_model"),
+                "notes": event.get("notes", []),
+            }
+            if "session" in event:
+                item["session"] = event["session"]
+            summary["usage"] = item
     return summary
 
 
@@ -696,6 +713,84 @@ def cmd_ready(args):
     return 0 if not gaps else 1
 
 
+def task_worker_usage(args, summary):
+    """Collect worker run-record usage strings from claimed task logs."""
+    tasks_root = (
+        Path(args.tasks_root)
+        if args.tasks_root
+        else Path(args.root).parent / "tasks"
+    )
+    owner, name = args.repo.lower().split("/")
+    notes = []
+    values = []
+    seen = set()
+    for number in summary["issue_order"]:
+        rec = summary["issues"].get(str(number)) or {}
+        task = rec.get("task")
+        if not task or task in seen:
+            continue
+        seen.add(task)
+        log = tasks_root / owner / name / task / "events.jsonl"
+        if not log.is_file():
+            notes.append(f"no task log for issue {number} (task {task})")
+            continue
+        try:
+            events = [
+                json.loads(line)
+                for line in log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        except (OSError, json.JSONDecodeError) as error:
+            notes.append(
+                f"unreadable task log for issue {number} (task {task}): {error}"
+            )
+            continue
+        runs = {}
+        for event in events:
+            if not isinstance(event, dict) or event.get("event") != "run":
+                continue
+            fields = event.get("fields") or {}
+            if not isinstance(fields, dict):
+                fields = {}
+            session = (fields.get("session") or "").split()
+            key = session[0] if session else event.get("at")
+            runs[key] = fields
+        for fields in runs.values():
+            if isinstance(fields.get("usage"), str):
+                values.append(fields["usage"])
+    return values, notes
+
+
+def cmd_usage(args):
+    directory, summary = load_summary(args)
+    if args.input == "-":
+        text = sys.stdin.read()
+    else:
+        text = Path(args.input).read_text(encoding="utf-8")
+    if not text.strip():
+        raise BatchError("usage input is empty")
+    try:
+        _, total, by_model = parse_usage_input(text)
+    except UsageStateError as error:
+        raise BatchError(str(error))
+    worker_usage, notes = task_worker_usage(args, summary)
+    split_models, notes = split_worker_usage(by_model, worker_usage, notes)
+    event = {
+        "event": "usage",
+        "session": summary["supervisor"],
+        "total": total,
+        "by_model": split_models,
+        "notes": notes,
+    }
+    append_event(directory, event)
+    print(
+        json.dumps(
+            {"total": total, "by_model": split_models, "notes": notes}
+        )
+    )
+    return 0
+
+
 def cmd_show(args):
     directory, summary = load_summary(args)
     shown = {"state_dir": str(directory)}
@@ -818,6 +913,19 @@ def build_parser():
         help="required evidence condition (repeat; default: ci, generated, affected)",
     )
     p.set_defaults(handler=cmd_ready)
+
+    p = parser_for(sub, "usage", "record the conductor session usage at handoff")
+    p.add_argument(
+        "--input",
+        required=True,
+        help="sys_session_get_info JSON or its usage object, or - for stdin",
+    )
+    p.add_argument(
+        "--tasks-root",
+        dest="tasks_root",
+        help="task state root for worker usage (default: <root>/../tasks)",
+    )
+    p.set_defaults(handler=cmd_usage)
 
     p = parser_for(sub, "show", "print the replayed batch state as JSON")
     p.set_defaults(handler=cmd_show)
