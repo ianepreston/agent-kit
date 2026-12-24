@@ -104,6 +104,8 @@ review procedure: give the critic the prior cycle's findings, the diff since
 the last reviewed head (`git diff <previous-snapshot> <snapshot>`, or the
 interdiff of the PR base/head diffs when the
 base moved), and the acceptance bar. The critic verifies each prior finding
-as fixed or still open, reviews the changed lines, and reports a new finding
-outside the changed lines as non-blocking unless it is a
-`reachable-in-normal-use` correctness, security or data-loss defect.
+as fixed or still open and reviews the changed lines. A new finding outside
+the changed lines still blocks when it fails a frozen acceptance criterion,
+is a `reachable-in-normal-use` correctness, security or data-loss defect, or
+loosens a guardrail or authorization rule; only other findings there are
+non-blocking notes.
