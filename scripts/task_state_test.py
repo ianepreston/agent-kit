@@ -863,6 +863,140 @@ class TaskStateTests(unittest.TestCase):
         self.assertFalse(checks[2]["passed"])
         self.assertFalse(checks[4]["passed"])
 
+    def test_check_agent_must_be_exactly_a_dispatched_agent(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder-strong", "implement")
+        self.run_cli(
+            "check",
+            "--phase",
+            "implement",
+            "--agent",
+            "builder-strong",
+            "--command",
+            "true",
+            "--exit",
+            "0",
+        )
+        process = self.run_cli(
+            "check",
+            "--phase",
+            "implement",
+            "--agent",
+            "builder",
+            "--command",
+            "false",
+            "--exit",
+            "1",
+            expect=2,
+        )
+        self.assertIn("not the agent of a dispatched session", process.stderr)
+        shown = json.loads(self.run_cli("show").stdout)["checks"]
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0]["agent"], "builder-strong")
+
+    def test_check_session_derives_agent_phase_and_session(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder-strong", "implement")
+        self.run_cli(
+            "check",
+            "--session",
+            "conv_1",
+            "--command",
+            "cargo test",
+            "--exit",
+            "0",
+        )
+        self.run_cli(
+            "check",
+            "--session",
+            "conv_1",
+            "--agent",
+            "builder-strong",
+            "--phase",
+            "implement",
+            "--command",
+            "cargo clippy",
+            "--exit",
+            "1",
+        )
+        shown = json.loads(self.run_cli("show").stdout)["checks"]
+        self.assertEqual(
+            [
+                (check["command"], check["agent"], check["phase"], check["session"])
+                for check in shown
+            ],
+            [
+                ("cargo test", "builder-strong", "implement", "conv_1"),
+                ("cargo clippy", "builder-strong", "implement", "conv_1"),
+            ],
+        )
+
+    def test_check_session_must_be_dispatched_and_agree(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        process = self.run_cli(
+            "check",
+            "--session",
+            "conv_missing",
+            "--command",
+            "x",
+            "--exit",
+            "0",
+            expect=2,
+        )
+        self.assertIn("has no dispatch record", process.stderr)
+        process = self.run_cli(
+            "check",
+            "--session",
+            "conv_1",
+            "--agent",
+            "builder-strong",
+            "--command",
+            "x",
+            "--exit",
+            "0",
+            expect=2,
+        )
+        self.assertIn("does not match the dispatched agent", process.stderr)
+        process = self.run_cli(
+            "check",
+            "--session",
+            "conv_1",
+            "--phase",
+            "review",
+            "--command",
+            "x",
+            "--exit",
+            "0",
+            expect=2,
+        )
+        self.assertIn("does not match the dispatched phase", process.stderr)
+        self.run_cli(
+            "check", "--session", "conv 1", "--command", "x", "--exit", "0", expect=2
+        )
+        shown = json.loads(self.run_cli("show").stdout)["checks"]
+        self.assertEqual(shown, [])
+
+    def test_check_without_agent_or_session_still_works(self):
+        self.init_task()
+        self.run_cli(
+            "check",
+            "--phase",
+            "publish",
+            "--command",
+            "git diff --check",
+            "--exit",
+            "0",
+        )
+        self.run_cli("check", "--command", "make test", "--exit", "0")
+        shown = json.loads(self.run_cli("show").stdout)["checks"]
+        self.assertEqual(
+            [(check["command"], check.get("phase")) for check in shown],
+            [("git diff --check", "publish"), ("make test", None)],
+        )
+        self.assertNotIn("agent", shown[0])
+        self.assertNotIn("session", shown[0])
+
     def test_expect_with_deferred_is_refused(self):
         self.init_task()
         self.run_cli(

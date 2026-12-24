@@ -295,19 +295,27 @@ worktree, can fix a failure in the same turn, and reports each command's
 real exit status; you are the read-only conductor and would add only a
 second long run. The packet still names the exact command and timeout.
 Record every check in every worker report (and any check you run, such as
-`git diff --check`) as it is collected. Pass `--expect <m>` when the
-reported `checks:` line has `(expected <m>)`:
+`git diff --check`) as it is collected. Prefer `--session <conversation_id>`
+for a worker-reported check: the record takes that dispatched session's
+agent, phase and conversation id. Without `--session`, `--agent` must be the
+exact name of an agent dispatched in the task; an undispatched name is
+refused. Pass `--expect <m>` when the reported `checks:` line has
+`(expected <m>)`:
 
 ```sh
 python3 "<kit>/scripts/task_state.py" check --repo <owner>/<repo> \
-  --task <task> --phase implement --command '<command>' --exit <n> \
-  [--expect <m>] [--timeout <s>] [--agent <role>] --head <snapshot>
+  --task <task> --session <conversation_id> --command '<command>' --exit <n> \
+  [--expect <m>] [--timeout <s>] --head <snapshot>
 ```
 
-Pass `--expect <m>` when the reported `checks:` line carries
-`(expected <m>)`; without it the expected status is 0. The record stores the
-expected status alongside the real exit status and derives `passed` from
-whether they match.
+`--session` derives `--agent` and `--phase` from the session's `dispatch`
+record; a `--phase` or `--agent` you also pass must agree with it. Checks
+neither worker-reported nor tied to a dispatched session (record them
+without `--session` or `--agent`, for example `--phase publish` for
+`git diff --check`) still work. Pass `--expect <m>` when the reported
+`checks:` line carries `(expected <m>)`; without it the expected status is
+0. The record stores the expected status alongside the real exit status and
+derives `passed` from whether they match.
 
 For an implement turn, `--head` is the snapshot of the worktree after that
 turn (take it per step 4.1 as soon as the report is collected), so failed
@@ -362,7 +370,7 @@ ask.
 5. Dispatch the critic (`purpose: review`; `dispatch --phase review` right
    after the create), wait, collect, and record its run with the report's
    verdict (`run --verdict APPROVE|REQUEST_CHANGES|BLOCKED`) and any checks
-   it reports (`check --phase review --agent <critic agent>`), all before
+   it reports (`check --session <critic conversation_id>`), all before
    acting on the verdict. Check the run record
    against the roster; report any mismatch first.
 6. Act on the `FACTORY-REPORT` verdict:
@@ -469,7 +477,7 @@ grants, and reports with `role: validate` and `DONE` or `BLOCKED`.
    that it makes no repo edits, commits, pushes or PRs. Dispatch
    (`dispatch --phase validate` right after the create), wait, collect,
    and record the run (`run --verdict DONE|BLOCKED`) and its
-   checks/evidence (`check --phase validate`).
+   checks/evidence (`check --session <validate conversation_id>`).
 4. Act on `verdict: BLOCKED` by its cause, as for any worker:
    - **A mistake in the packet** (wrong worktree, SHA or path, a missing
      input, or a grant the user's request covers that the packet left

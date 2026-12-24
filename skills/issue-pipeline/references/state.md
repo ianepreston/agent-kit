@@ -107,9 +107,10 @@ worktree at the base commit.
 
 ```sh
 task_state.py check --repo <owner>/<repo> --task <task> \
+  [--session <conversation_id>] \
   [--phase implement|review|validate|publish] --command <exact command> \
   (--exit <n> | --deferred <reason>) [--expect <m>] \
-  [--timeout <seconds>] [--agent <role>] [--head <sha>]
+  [--timeout <seconds>] [--agent <dispatched agent>] [--head <sha>]
 ```
 
 Records one check command with its real exit status, an expected passing exit
@@ -127,6 +128,16 @@ is its expected status; record it. Give each implement turn's checks `--head
 distinct `--head` when it looks for a `second-fix-cycle` (checks without
 `--head` count as one). Records written without `expected` replay with an
 expected status of 0.
+
+For a worker-reported check, pass `--session <conversation_id>`: the check
+record takes that dispatched session's agent, phase and conversation id from
+its `dispatch` record. An undispatched conversation id is refused. A given
+`--agent` or `--phase` must agree with the dispatch record and is refused
+otherwise; nothing is appended on refusal. Without `--session`, `--agent`
+must be the exact name of an agent of some dispatched session in the task
+(roster name, with any suffix), and an undispatched name is refused. Checks
+with neither `--agent` nor `--session` (for example conductor-run checks such
+as `git diff --check` at publish) need no dispatch record.
 
 ### `operator-validation`
 
