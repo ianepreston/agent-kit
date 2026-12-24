@@ -300,7 +300,9 @@ for a worker-reported check: the record takes that dispatched session's
 agent, phase and conversation id. Without `--session`, `--agent` must be the
 exact name of an agent dispatched in the task; an undispatched name is
 refused. Pass `--expect <m>` when the reported `checks:` line has
-`(expected <m>)`:
+`(expected <m>)`; without it the expected status is 0. The record stores the
+expected status alongside the real exit status and derives `passed` from
+whether they match.
 
 ```sh
 python3 "<kit>/scripts/task_state.py" check --repo <owner>/<repo> \
@@ -309,13 +311,9 @@ python3 "<kit>/scripts/task_state.py" check --repo <owner>/<repo> \
 ```
 
 `--session` derives `--agent` and `--phase` from the session's `dispatch`
-record; a `--phase` or `--agent` you also pass must agree with it. Checks
-neither worker-reported nor tied to a dispatched session (record them
-without `--session` or `--agent`, for example `--phase publish` for
-`git diff --check`) still work. Pass `--expect <m>` when the reported
-`checks:` line carries `(expected <m>)`; without it the expected status is
-0. The record stores the expected status alongside the real exit status and
-derives `passed` from whether they match.
+record; a `--phase` or `--agent` you also pass must agree with it. Record a
+check no worker reported (for example `git diff --check` with `--phase
+publish`) without `--session` or `--agent`; it needs no dispatch record.
 
 For an implement turn, `--head` is the snapshot of the worktree after that
 turn (take it per step 4.1 as soon as the report is collected), so failed

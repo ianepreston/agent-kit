@@ -894,6 +894,25 @@ class TaskStateTests(unittest.TestCase):
         self.assertEqual(len(shown), 1)
         self.assertEqual(shown[0]["agent"], "builder-strong")
 
+    def test_check_refuses_empty_agent(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        process = self.run_cli(
+            "check",
+            "--agent",
+            "",
+            "--command",
+            "true",
+            "--exit",
+            "0",
+            expect=2,
+        )
+        self.assertIn(
+            "--agent '' is not the agent of a dispatched session", process.stderr
+        )
+        shown = json.loads(self.run_cli("show").stdout)["checks"]
+        self.assertEqual(shown, [])
+
     def test_check_session_derives_agent_phase_and_session(self):
         self.init_task()
         self.dispatch("conv_1", "builder-strong", "implement")
