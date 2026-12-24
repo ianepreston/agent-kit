@@ -117,8 +117,8 @@ can be replayed from exactly what the worker saw.
 - **Review**: base SHA, head SHA, PR URL and the PR body verbatim (the
   procedure's privacy scan covers it); the acceptance criteria as frozen
   text (the issue body and the comments that changed the design, not a link
-  to re-fetch); the acceptance bar: the criteria plus
-  correctness, security or data-loss defects reachable in normal use.
+  to re-fetch); the acceptance bar
+  ([Acceptance bar](../issue-pipeline/references/review.md#acceptance-bar)).
 - **Implement**: branch, base SHA, acceptance criteria as frozen text,
   permitted files or contracts, the checks to run (exact commands, each in
   `timeout <s>`), and the git policy: edits stay uncommitted unless the user

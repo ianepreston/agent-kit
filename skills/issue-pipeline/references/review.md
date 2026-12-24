@@ -77,8 +77,7 @@ Use the `delegate` packet rules and add:
 - the frozen acceptance criteria: the worker copy
   `.worktrees/<task>.inputs/issue.md` (relative and absolute) + its sha256,
   and the text quoted when short;
-- the acceptance bar: the acceptance criteria plus correctness, security or
-  data-loss defects reachable in normal use;
+- the acceptance bar ([Acceptance bar](#acceptance-bar));
 - the draft commit message and PR body, so the privacy scan covers them;
 - the required report: the repo procedure's full report followed by the
   `FACTORY-REPORT` block with `role: review`, `head:` the snapshot SHA, and
@@ -86,6 +85,14 @@ Use the `delegate` packet rules and add:
 
 The review is read-only. The critic never edits, commits, pushes or opens a
 PR.
+
+## Acceptance bar
+
+The acceptance bar is the repo review procedure's blocking cases: a finding
+that fails a frozen acceptance criterion; is a correctness, security or
+data-loss defect reachable in normal use; or loosens a guardrail or
+authorization rule without the issue asking for it. The repo's review
+procedure governs and may add its own blocking cases.
 
 ## Verdict and fix cycles
 
@@ -109,5 +116,5 @@ base moved), and the acceptance bar. The critic verifies each prior finding
 as fixed or still open and reviews the changed lines. A new finding outside
 the changed lines still blocks when it fails a frozen acceptance criterion,
 is a `reachable-in-normal-use` correctness, security or data-loss defect, or
-loosens a guardrail or authorization rule; only other findings there are
-non-blocking notes.
+loosens a guardrail or authorization rule without the issue asking for it;
+only other findings there are non-blocking notes.
