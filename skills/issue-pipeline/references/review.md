@@ -9,14 +9,16 @@ Workers leave edits uncommitted. Turn the worktree into a reviewable
 revision with the snapshot recipe of the repo's review procedure
 (`phases.review`, read in the procedure worktree at the base commit) when
 it has one, or this generic recipe. It builds a commit from a temporary
-index in a private directory, moves no ref or index entry, prints only the
-snapshot SHA, and exits non-zero if any git step fails. Dispatch the review
-only after it exits 0:
+index seeded by copying the worktree's real index into a private directory,
+so staged removals and other index-only changes are in the snapshot. It
+moves no ref or index entry, prints only the snapshot SHA, and exits
+non-zero if any git step fails. Dispatch the review only after it exits 0:
 
 ```sh
 (d=$(mktemp -d) || exit
-  export GIT_INDEX_FILE="$d/index"
-  git -C <worktree> read-tree HEAD && git -C <worktree> add -A &&
+  cp "$(git -C <worktree> rev-parse --path-format=absolute --git-path index)" "$d/index" &&
+    export GIT_INDEX_FILE="$d/index" &&
+    git -C <worktree> add -A &&
     t=$(git -C <worktree> write-tree) &&
     git -C <worktree> commit-tree -p HEAD -m 'review snapshot' "$t"
   s=$?; rm -rf "$d"; exit "$s")
