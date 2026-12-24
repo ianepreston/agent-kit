@@ -152,7 +152,7 @@ Work the plan in issue order. Each issue is claimed only when the previous
      activation or deployment, report it as a `checks:` line with its real
      exit status, and stop with `verdict: BLOCKED` and no activation if it
      exits non-zero or cannot run. Record it with `task_state.py check
-     --phase validate` like any other check. If the preflight line is
+     --session <validate conversation_id>`. If the preflight line is
      missing, ask the same child once for it per `delegate`. A validate
      report still without it, or with a non-zero preflight exit, is not
      passing validation: do not publish; stop the issue (step 3) as
