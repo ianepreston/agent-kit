@@ -294,9 +294,29 @@ continuing earlier work):
   `task_state.py missing`/`show` as `issue-pipeline` defines them.
 - When the user asks for metrics or the batch is complete, compute dwell,
   verdict and cost metrics with
-  [retrospective](references/retrospective.md).
+  [retrospective](references/retrospective.md); it reports conductor and
+  worker tokens and cost per model for each task and the batch.
 
 ## Handoff
+
+Before reporting the handoff, record the supervisor session's own usage:
+call `sys_session_get_info(session_id=<your conversation_id>,
+include_usage=true)` and pipe its JSON (or its `usage` object) to
+`batch_state.py usage --input -`:
+
+```sh
+python3 "<kit>/scripts/batch_state.py" usage --repo <owner>/<repo> \
+  --batch <batch> --input - <<'EOF'
+<sys_session_get_info JSON or its usage object>
+EOF
+```
+
+It records the session total (session plus its sub-agents) and per-model
+tokens and cost, splitting the conductor's share from the claimed issues'
+task run records where possible and naming any field it cannot split
+([queue](references/queue.md#usage)). `batch_state.py usage` reads task state
+under `<kit>/state/tasks` by default. Record it again at a later handoff;
+`show` exposes the latest.
 
 At the end of a turn, batch or stop, report in plan order for every issue:
 its status, task name and task state path, PR URL and published head if any,

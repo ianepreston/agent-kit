@@ -27,6 +27,7 @@ class BatchStateTests(unittest.TestCase):
         root=None,
         repo=REPO,
         batch=BATCH,
+        stdin=None,
     ):
         command = [
             sys.executable,
@@ -42,6 +43,7 @@ class BatchStateTests(unittest.TestCase):
         ]
         process = subprocess.run(
             command,
+            input=stdin,
             capture_output=True,
             text=True,
             check=False,
@@ -682,6 +684,197 @@ class BatchStateTests(unittest.TestCase):
             "bad cond",
             expect=2,
         )
+
+    # -- conductor usage ---------------------------------------------------
+
+    def record_usage(self, data, *extra, expect=0):
+        return self.run_cli(
+            "usage",
+            "--input",
+            "-",
+            *extra,
+            stdin=json.dumps(data),
+            expect=expect,
+        )
+
+    def write_task_log(self, task, events, root=None):
+        tasks_root = (
+            root if root is not None else self.root.parent / "tasks"
+        )
+        path = tasks_root / "owner" / "repo" / task / "events.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "".join(json.dumps(event) + "\n" for event in events),
+            encoding="utf-8",
+        )
+        return path
+
+    @staticmethod
+    def usage_payload():
+        return {
+            "session_id": "conv_1",
+            "usage": {
+                "total_cost_usd": 1.0,
+                "cost_hidden": False,
+                "input_tokens": 110,
+                "output_tokens": 50,
+                "cache_read_input_tokens": 0,
+                "total_tokens": 160,
+                "by_model": {
+                    "vendor/priced-model": {
+                        "input_tokens": 100,
+                        "output_tokens": 40,
+                        "cache_read_input_tokens": 0,
+                        "total_tokens": 140,
+                        "total_cost_usd": 1.0,
+                    },
+                    "opencode-go/deepseek": {
+                        "input_tokens": 10,
+                        "output_tokens": 10,
+                        "cache_read_input_tokens": 0,
+                        "total_tokens": 20,
+                        "total_cost_usd": 0.0,
+                    },
+                },
+            },
+        }
+
+    def test_usage_splits_claimed_task_workers_from_the_supervisor(self):
+        self.init_batch()
+        self.claim(1, task="issue-1")
+        self.write_task_log(
+            "issue-1",
+            [
+                {
+                    "at": "2026-01-01T00:00:00Z",
+                    "event": "run",
+                    "fields": {
+                        "session": "conv_w1 title w",
+                        "usage": "vendor/priced-model=$0.10",
+                    },
+                },
+                {
+                    "at": "2026-01-01T00:00:01Z",
+                    "event": "run",
+                    "fields": {
+                        "session": "conv_w1 title w",
+                        "usage": "vendor/priced-model=$0.40",
+                    },
+                },
+                {
+                    "at": "2026-01-01T00:00:02Z",
+                    "event": "run",
+                    "fields": {
+                        "session": "conv_w2 title w",
+                        "usage": "opencode-go/deepseek=unpriced "
+                        "(10 tokens: 5 in, 5 out, 0 cache read)",
+                    },
+                },
+            ],
+        )
+        result = json.loads(
+            self.record_usage(self.usage_payload()).stdout
+        )
+        opus = result["by_model"]["vendor/priced-model"]
+        self.assertEqual(opus["workers"]["sessions"], 1)
+        self.assertEqual(opus["workers"]["cost_usd"], 0.4)
+        self.assertEqual(opus["conductor"]["cost_usd"], 0.6)
+        self.assertIsNone(opus["conductor"]["tokens"])
+        deepseek = result["by_model"]["opencode-go/deepseek"]
+        self.assertEqual(deepseek["workers"]["tokens"], 10)
+        self.assertEqual(deepseek["conductor"]["tokens"], 10)
+        self.assertIsNone(deepseek["conductor"]["cost_usd"])
+        self.assertTrue(any("unpriced" in note for note in result["notes"]))
+        shown = self.show()
+        self.assertEqual(shown["events"].count("usage"), 1)
+        self.assertEqual(shown["usage"]["session"], "conv_1")
+        self.assertEqual(shown["usage"]["by_model"], result["by_model"])
+
+    def test_usage_names_missing_task_logs_and_accepts_tasks_root(self):
+        self.init_batch()
+        self.claim(1, task="issue-1")
+        result = json.loads(
+            self.record_usage(self.usage_payload()).stdout
+        )
+        self.assertTrue(
+            any(
+                "no task log for issue 1 (task issue-1)" in note
+                for note in result["notes"]
+            )
+        )
+        self.assertEqual(
+            result["by_model"]["vendor/priced-model"]["conductor"]["cost_usd"],
+            1.0,
+        )
+        custom = Path(self.temp.name) / "custom-tasks"
+        self.write_task_log(
+            "issue-1",
+            [
+                {
+                    "at": "2026-01-01T00:00:00Z",
+                    "event": "run",
+                    "fields": {
+                        "session": "conv_w1 title w",
+                        "usage": "vendor/priced-model=$0.25",
+                    },
+                }
+            ],
+            root=custom,
+        )
+        result = json.loads(
+            self.record_usage(
+                self.usage_payload(),
+                "--tasks-root",
+                str(custom),
+            ).stdout
+        )
+        self.assertEqual(
+            result["by_model"]["vendor/priced-model"]["workers"]["cost_usd"], 0.25
+        )
+        self.assertEqual(
+            result["by_model"]["vendor/priced-model"]["conductor"]["cost_usd"], 0.75
+        )
+
+    def test_usage_refuses_bad_input_and_uninitialized_batch(self):
+        self.record_usage(self.usage_payload(), expect=2)
+        self.init_batch()
+        for data in (
+            None,
+            [],
+            {},
+            {"usage": None},
+            {"by_model": {}},
+            {
+                "by_model": {
+                    "m": {
+                        "total_tokens": -1,
+                        "total_cost_usd": 0,
+                    }
+                }
+            },
+            {
+                "by_model": {
+                    "m": {
+                        "total_tokens": 1,
+                        "total_cost_usd": "cheap",
+                    }
+                }
+            },
+        ):
+            with self.subTest(data=data):
+                self.run_cli(
+                    "usage",
+                    "--input",
+                    "-",
+                    stdin="not json" if data is None else json.dumps(data),
+                    expect=2,
+                )
+        self.run_cli(
+            "usage", "--input", "-", stdin="  ", expect=2
+        )
+        shown = self.show()
+        self.assertIsNone(shown["usage"])
+        self.assertNotIn("usage", shown["events"])
 
     # -- completeness check ------------------------------------------------
 

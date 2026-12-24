@@ -16,6 +16,57 @@ OTHER_TREE = "d" * 40
 FINAL = "e" * 40
 S1 = "1" * 40
 S2 = "2" * 40
+USAGE_INPUT = {
+    "session_id": "conv_conductor",
+    "usage": {
+        "total_cost_usd": 0.0,
+        "cost_hidden": False,
+        "input_tokens": 50,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 0,
+        "total_tokens": 100,
+        "by_model": {
+            "opencode-go/deepseek": {
+                "input_tokens": 50,
+                "output_tokens": 50,
+                "cache_read_input_tokens": 0,
+                "total_tokens": 100,
+                "total_cost_usd": 0.0,
+            }
+        },
+    },
+}
+
+def session_usage(session, models):
+    """Build a sys_session_get_info-shaped payload.
+
+    `models` maps a model to (input, output, cache read, cost); a cost of 0
+    is unpriced. With a session the payload is the whole JSON, otherwise
+    just its usage object.
+    """
+    by_model = {}
+    for model, (inp, out, cache, cost) in models.items():
+        by_model[model] = {
+            "input_tokens": inp,
+            "output_tokens": out,
+            "cache_read_input_tokens": cache,
+            "total_tokens": inp + out + cache,
+            "total_cost_usd": cost,
+        }
+    usage = {
+        "cost_hidden": False,
+        "input_tokens": sum(v[0] for v in models.values()),
+        "output_tokens": sum(v[1] for v in models.values()),
+        "cache_read_input_tokens": sum(v[2] for v in models.values()),
+        "total_tokens": sum(v[0] + v[1] + v[2] for v in models.values()),
+        "total_cost_usd": sum(v[3] for v in models.values()),
+        "by_model": by_model,
+    }
+    if session is None:
+        return usage
+    return {"session_id": session, "usage": usage}
+
+
 RUN_BLOCK = """```text
 AGENT-KIT-RUN
 task: implement issue 1
@@ -42,7 +93,7 @@ class TaskStateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "tasks"
 
-    def run_cli(self, subcommand, *args, stdin=None, expect=0):
+    def run_cli(self, subcommand, *args, stdin=None, expect=0, task=TASK):
         command = [
             sys.executable,
             str(SCRIPT),
@@ -52,7 +103,7 @@ class TaskStateTests(unittest.TestCase):
             "--repo",
             REPO,
             "--task",
-            TASK,
+            task,
             *args,
         ]
         process = subprocess.run(
@@ -102,14 +153,23 @@ class TaskStateTests(unittest.TestCase):
             )
 
     @staticmethod
-    def block(session, agent, escalations="none", head="none", corrections="none"):
-        return (
+    def block(
+        session, agent, escalations="none", head="none", corrections="none", usage=None
+    ):
+        text = (
             RUN_BLOCK.replace("session: conv_1 ", f"session: {session} ")
             .replace("agent: builder id", f"agent: {agent} id")
             .replace("escalations: none", f"escalations: {escalations}")
             .replace("head none", f"head {head}")
             .replace("corrections: none", f"corrections: {corrections}")
         )
+        if usage is not None:
+            text = text.replace(
+                "usage: opencode-go/deepseek=unpriced "
+                "(10 tokens: 5 in, 5 out, 0 cache read)",
+                f"usage: {usage}",
+            )
+        return text
 
     def dispatch(self, session, agent, phase, expect=0):
         return self.run_cli(
@@ -153,9 +213,44 @@ class TaskStateTests(unittest.TestCase):
             "escalation", "--from", source, "--to", target, "--trigger", trigger
         )
 
-    def finish(self, reviewed_head=SNAP):
-        self.run_cli("head", "--sha", FINAL, "--tree", TREE)
+    def record_usage(self, data=None, expect=0, task=TASK, session=None):
+        extra = [] if session is None else ["--session", session]
         return self.run_cli(
+            "usage",
+            "--input",
+            "-",
+            *extra,
+            stdin=json.dumps(USAGE_INPUT if data is None else data),
+            expect=expect,
+            task=task,
+        )
+
+    def task_worker(self, task, session, agent, phase, verdict, usage):
+        self.run_cli(
+            "dispatch",
+            "--phase",
+            phase,
+            "--session",
+            session,
+            "--agent",
+            agent,
+            "--title",
+            f"{phase}-{session}",
+            task=task,
+        )
+        self.run_cli(
+            "run",
+            "--verdict",
+            verdict,
+            "--input",
+            "-",
+            stdin=self.block(session, agent, usage=usage),
+            task=task,
+        )
+
+    def finish(self, reviewed_head=SNAP, usage=True):
+        self.run_cli("head", "--sha", FINAL, "--tree", TREE)
+        process = self.run_cli(
             "publish",
             "--pr",
             "https://example.invalid/pull/2",
@@ -168,8 +263,11 @@ class TaskStateTests(unittest.TestCase):
             "--reviewed-tree",
             TREE,
         )
+        if usage:
+            self.record_usage()
+        return process
 
-    def full_task(self, validate=True):
+    def full_task(self, validate=True, usage=True):
         """Every session of a task with one fix cycle and one escalation."""
         self.prelude()
         self.session("implement", "conv_1", "builder", "DONE")
@@ -188,7 +286,7 @@ class TaskStateTests(unittest.TestCase):
         if validate:
             self.check("validate", 0, command="deploy dev-1")
             self.session("validate", "conv_5", "builder", "DONE", head=SNAP)
-        self.finish()
+        self.finish(usage=usage)
 
     def report(self, expect=None):
         process = self.run_cli("missing", expect=expect)
@@ -251,6 +349,328 @@ class TaskStateTests(unittest.TestCase):
             "publication",
         ):
             self.assertIn(needle, joined)
+
+    def test_missing_flags_a_published_task_without_usage(self):
+        self.full_task(usage=False)
+        joined = self.missing_text()
+        self.assertIn("conductor usage event", joined)
+        self.record_usage()
+        self.assert_complete()
+
+    # -- conductor usage --------------------------------------------------------
+
+    def test_usage_records_total_and_splits_workers_from_conductor(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        self.record(
+            "conv_1", "builder", "DONE", usage="vendor/priced-model=$0.40"
+        )
+        self.dispatch("conv_2", "critic", "review")
+        self.record(
+            "conv_2",
+            "critic",
+            "APPROVE",
+            usage="opencode-go/deepseek=unpriced "
+            "(10 tokens: 5 in, 5 out, 0 cache read)",
+        )
+        payload = {
+            "session_id": "conv_conductor",
+            "usage": {
+                "total_cost_usd": 1.0,
+                "cost_hidden": False,
+                "input_tokens": 110,
+                "output_tokens": 50,
+                "cache_read_input_tokens": 0,
+                "total_tokens": 160,
+                "by_model": {
+                    "vendor/priced-model": {
+                        "input_tokens": 100,
+                        "output_tokens": 40,
+                        "cache_read_input_tokens": 0,
+                        "total_tokens": 140,
+                        "total_cost_usd": 1.0,
+                    },
+                    "opencode-go/deepseek": {
+                        "input_tokens": 10,
+                        "output_tokens": 10,
+                        "cache_read_input_tokens": 0,
+                        "total_tokens": 20,
+                        "total_cost_usd": 0.0,
+                    },
+                },
+            },
+        }
+        result = json.loads(self.record_usage(payload).stdout)
+        self.assertEqual(result["total"]["cost_usd"], 1.0)
+        self.assertEqual(result["total"]["tokens"], 160)
+        opus = result["by_model"]["vendor/priced-model"]
+        self.assertEqual(opus["workers"]["sessions"], 1)
+        self.assertEqual(opus["workers"]["cost_usd"], 0.4)
+        self.assertIsNone(opus["workers"]["tokens"])
+        self.assertEqual(opus["conductor"]["cost_usd"], 0.6)
+        self.assertIsNone(opus["conductor"]["tokens"])
+        deepseek = result["by_model"]["opencode-go/deepseek"]
+        self.assertEqual(deepseek["workers"]["tokens"], 10)
+        self.assertIsNone(deepseek["workers"]["cost_usd"])
+        self.assertEqual(deepseek["conductor"]["tokens"], 10)
+        self.assertEqual(deepseek["conductor"]["in"], 5)
+        self.assertEqual(deepseek["conductor"]["out"], 5)
+        self.assertIsNone(deepseek["conductor"]["cost_usd"])
+        self.assertTrue(any("unpriced" in note for note in result["notes"]))
+        self.assertTrue(
+            any("token breakdown" in note for note in result["notes"])
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["usage"]["session"], "conv_conductor")
+        self.assertEqual(shown["usage"]["by_model"], result["by_model"])
+        self.assertEqual(shown["usage"]["notes"], result["notes"])
+        self.assertEqual(shown["events"].count("usage"), 1)
+
+    def test_usage_accepts_usage_object_and_show_keeps_the_latest(self):
+        self.init_task()
+        self.record_usage()
+        direct = session_usage(
+            None,
+            {
+                "opencode-go/deepseek": (50, 50, 0, 0.0),
+                "vendor/priced-model": (20, 10, 0, 2.0),
+            },
+        )
+        result = json.loads(
+            self.record_usage(direct, session="conv_conductor").stdout
+        )
+        self.assertEqual(result["baseline"]["task"], TASK)
+        self.assertEqual(result["baseline"]["tokens"], 100)
+        opus = result["by_model"]["vendor/priced-model"]
+        self.assertEqual(opus["workers"]["sessions"], 0)
+        self.assertEqual(opus["conductor"]["tokens"], 30)
+        self.assertEqual(opus["conductor"]["cost_usd"], 2.0)
+        deepseek = result["by_model"]["opencode-go/deepseek"]
+        self.assertEqual(deepseek["conductor"]["tokens"], 100)
+        self.assertEqual(result["total"]["tokens"], 130)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"].count("usage"), 2)
+        self.assertEqual(shown["usage"]["session"], "conv_conductor")
+        self.assertEqual(shown["usage"]["total"]["tokens"], 130)
+        self.assertEqual(shown["usage"]["cumulative"]["total"]["tokens"], 130)
+
+    def test_usage_in_one_session_is_a_per_task_delta(self):
+        """Factory drives tasks serially in one supervisor session."""
+        priced = "vendor/priced-model"
+        free = "opencode-go/deepseek"
+        builder_usage = (
+            f"{free}=unpriced (1000 tokens: 500 in, 500 out, 0 cache read)"
+        )
+        for task, prefix in (("issue-1", "conv_a"), ("issue-2", "conv_b")):
+            self.run_cli(
+                "init", "--base-branch", "main", "--base-sha", BASE, task=task
+            )
+            self.task_worker(
+                task, f"{prefix}1", "builder", "implement", "DONE", builder_usage
+            )
+            self.task_worker(
+                task, f"{prefix}2", "critic", "review", "APPROVE", f"{priced}=$0.50"
+            )
+        first = json.loads(
+            self.record_usage(
+                session_usage(
+                    "conv_super",
+                    {priced: (200, 100, 0, 1.5), free: (500, 500, 0, 0.0)},
+                ),
+                task="issue-1",
+            ).stdout
+        )
+        self.assertIsNone(first["baseline"])
+        self.assertEqual(first["by_model"][priced]["conductor"]["cost_usd"], 1.0)
+        self.assertEqual(first["by_model"][free]["conductor"]["tokens"], 0)
+
+        second = json.loads(
+            self.record_usage(
+                session_usage(
+                    "conv_super",
+                    {priced: (400, 200, 0, 3.0), free: (1000, 1000, 0, 0.0)},
+                ),
+                task="issue-2",
+            ).stdout
+        )
+        self.assertEqual(second["baseline"]["task"], "issue-1")
+        row = second["by_model"][priced]
+        self.assertEqual(row["cost_usd"], 1.5)
+        self.assertEqual(row["tokens"], 300)
+        self.assertEqual(row["workers"]["cost_usd"], 0.5)
+        self.assertEqual(row["conductor"]["cost_usd"], 1.0)
+        row = second["by_model"][free]
+        self.assertEqual(row["tokens"], 1000)
+        self.assertEqual(row["workers"]["tokens"], 1000)
+        self.assertEqual(row["conductor"]["tokens"], 0)
+        self.assertEqual(second["total"]["tokens"], 1300)
+        self.assertEqual(second["total"]["cost_usd"], 1.5)
+        self.assertFalse(
+            any("exceed" in note for note in second["notes"]), second["notes"]
+        )
+        shown = json.loads(self.run_cli("show", task="issue-2").stdout)
+        self.assertEqual(shown["usage"]["cumulative"]["total"]["tokens"], 2600)
+        self.assertEqual(shown["usage"]["total"]["tokens"], 1300)
+
+        again = json.loads(
+            self.record_usage(
+                session_usage(
+                    "conv_super",
+                    {priced: (450, 250, 0, 3.25), free: (1000, 1000, 0, 0.0)},
+                ),
+                task="issue-2",
+            ).stdout
+        )
+        self.assertEqual(again["baseline"]["task"], "issue-2")
+        self.assertEqual(again["by_model"][priced]["cost_usd"], 1.75)
+        self.assertEqual(again["by_model"][priced]["conductor"]["cost_usd"], 1.25)
+        self.assertEqual(again["total"]["tokens"], 1400)
+
+        self.run_cli(
+            "init", "--base-branch", "main", "--base-sha", BASE, task="issue-3"
+        )
+        other = json.loads(
+            self.record_usage(
+                session_usage("conv_alone", {priced: (10, 10, 0, 0.2)}),
+                task="issue-3",
+            ).stdout
+        )
+        self.assertIsNone(other["baseline"])
+        self.assertEqual(other["total"]["tokens"], 20)
+        self.assertEqual(other["by_model"][priced]["conductor"]["cost_usd"], 0.2)
+
+    def test_usage_ignores_a_snapshot_that_is_not_contained(self):
+        priced = "vendor/priced-model"
+        for task in ("issue-1", "issue-2"):
+            self.run_cli(
+                "init", "--base-branch", "main", "--base-sha", BASE, task=task
+            )
+        self.record_usage(
+            session_usage("conv_super", {priced: (500, 500, 0, 5.0)}),
+            task="issue-1",
+        )
+        result = json.loads(
+            self.record_usage(
+                session_usage("conv_super", {priced: (10, 10, 0, 0.2)}),
+                task="issue-2",
+            ).stdout
+        )
+        self.assertIsNone(result["baseline"])
+        self.assertEqual(result["total"]["tokens"], 20)
+        self.assertTrue(
+            any("not contained" in note for note in result["notes"]), result["notes"]
+        )
+
+    def test_usage_refuses_bad_input(self):
+        self.run_cli(
+            "usage", "--input", "-", stdin=json.dumps(USAGE_INPUT), expect=2
+        )
+        self.init_task()
+        bad_inputs = [
+            "not json",
+            "[]",
+            "{}",
+            json.dumps({"usage": None}),
+            json.dumps({"by_model": {}}),
+            json.dumps(
+                {
+                    "by_model": {
+                        "m": {
+                            "input_tokens": -1,
+                            "total_tokens": 1,
+                            "total_cost_usd": 0,
+                        }
+                    }
+                }
+            ),
+            json.dumps(
+                {
+                    "by_model": {
+                        "m": {
+                            "input_tokens": 1,
+                            "total_tokens": 1,
+                            "total_cost_usd": "cheap",
+                        }
+                    }
+                }
+            ),
+            json.dumps(
+                {
+                    "by_model": {
+                        "m": {
+                            "input_tokens": 1,
+                            "total_tokens": 1,
+                            "total_cost_usd": -1,
+                        }
+                    }
+                }
+            ),
+            json.dumps(
+                {
+                    "by_model": {
+                        "m": {
+                            "total_tokens": 1,
+                            "total_cost_usd": 0,
+                        },
+                        "empty": {"total_cost_usd": 0},
+                    }
+                }
+            ),
+        ]
+        for text in bad_inputs:
+            with self.subTest(text=text):
+                self.run_cli("usage", "--input", "-", stdin=text, expect=2)
+        process = self.run_cli(
+            "usage",
+            "--input",
+            "-",
+            stdin=json.dumps(USAGE_INPUT["usage"]),
+            expect=2,
+        )
+        self.assertIn("session id", process.stderr)
+        self.run_cli(
+            "usage",
+            "--input",
+            "-",
+            "--session",
+            "two words",
+            stdin=json.dumps(USAGE_INPUT),
+            expect=2,
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertIsNone(shown["usage"])
+        self.assertNotIn("usage", shown["events"])
+
+    def test_usage_is_empty_and_does_not_change_missing_before_publish(self):
+        self.init_task()
+        process = self.run_cli("usage", "--input", "-", stdin="   ", expect=2)
+        self.assertIn("usage input is empty", process.stderr)
+
+    def test_usage_with_no_workers_leaves_total_to_the_conductor(self):
+        self.init_task()
+        payload = {
+            "session_id": "conv_conductor",
+            "total_cost_usd": 0.0,
+            "input_tokens": 5,
+            "output_tokens": 5,
+            "cache_read_input_tokens": 0,
+            "total_tokens": 10,
+            "by_model": {
+                "opencode-go/deepseek": {
+                    "input_tokens": 5,
+                    "output_tokens": 5,
+                    "cache_read_input_tokens": 0,
+                    "total_tokens": 10,
+                    "total_cost_usd": 0.0,
+                }
+            },
+        }
+        result = json.loads(self.record_usage(payload).stdout)
+        row = result["by_model"]["opencode-go/deepseek"]
+        self.assertEqual(row["workers"]["sessions"], 0)
+        self.assertEqual(row["conductor"]["tokens"], 10)
+        self.assertIsNone(row["conductor"]["cost_usd"])
+        self.assertTrue(any("unpriced" in note for note in result["notes"]))
 
     # -- dispatch and run records ---------------------------------------------
 

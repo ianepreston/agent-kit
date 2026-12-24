@@ -195,6 +195,30 @@ mismatch, missing or failed evidence) and 2 on invalid arguments or unknown
 issues. It does not replace the task-state publication/review/validation check
 in [ready-to-merge](ready-to-merge.md).
 
+## `usage`
+
+```sh
+batch_state.py usage --repo <owner>/<repo> --batch <batch> \
+  --input - [--tasks-root <task-state-root>] <<'EOF'
+<sys_session_get_info JSON, or its usage object>
+EOF
+```
+
+Records the supervisor session's usage at batch handoff as a `usage` event
+with the same `total`, `by_model` (per-model `workers` and `conductor` split)
+and `notes` shape as [task state's `usage`](../../issue-pipeline/references/state.md#usage).
+Its `total` is the whole supervisor session so far (session plus
+sub-agents), covering every task the session drove; the per-task share is
+in each task's own `usage` event. It reads the claimed issues' task logs under `--tasks-root` (default
+`<root>/../tasks`, which for the default root is `<agent-kit>/state/tasks`),
+takes the latest run record per worker session, and subtracts their usage
+from the session total per model. A claimed issue with no readable task log
+is named in `notes`, and the conductor share is computed from the workers
+that were found. Unpriced models and priced run-record lines without a token
+breakdown leave the affected conductor field `null` with a note saying it
+cannot be split. Recording it again appends a later event; `show` exposes the
+latest.
+
 ## `show`
 
 ```sh
@@ -205,8 +229,10 @@ Replays `events.jsonl` into one JSON summary: `state_dir`, `repo`, `batch`,
 `cap`, `issue_order`, `issues` (per issue: `status`, `claim`, `task`,
 `claimed_by`, `claimed_at`, `resume_condition`, `last_resume_condition`,
 `stopped_from`, `pr`, `published_head`, `done_note`, `skip_reason` and related fields),
-`supervisor`, `takeovers`, `pr_states`, `evidence` and the list of event types
-seen. Exits 2 if the batch does not exist.
+`supervisor`, `takeovers`, `pr_states`, `evidence`, `usage` (the latest usage
+event with `total`, `by_model` including `workers` and `conductor`, and
+`notes`) and the list of event types seen. Exits 2 if the batch does not
+exist.
 
 ## `missing`
 

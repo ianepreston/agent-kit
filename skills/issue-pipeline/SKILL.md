@@ -554,6 +554,16 @@ Follow [publish](references/publishing.md). In short:
   --jq .commit.tree.sha`) with the reviewed tree, not by comparing SHAs.
   Record it with `task_state publish ...`; a tree mismatch is an unverified
   publication — report it and ask, do not claim done.
+- Record the conductor's own session usage at publish: call
+  `sys_session_get_info(session_id=<your conversation_id>,
+  include_usage=true)` and pass its JSON (or its `usage` object) on stdin to
+  `task_state.py usage --input -` per [state](references/state.md#usage).
+  The script stores the session snapshot and the task's own share of it (the
+  snapshot minus the latest earlier snapshot of the same session, so tasks
+  driven in turn by one session do not include each other) in per-model
+  tokens and cost, and splits the conductor's share from the task's worker
+  run records where possible, naming any field it cannot split. `missing` requires a usage
+  event for a published task.
 - Only the conductor publishes; workers never push or open PRs. Comment on
   the task's issue only as the repo's rules allow. Merge the PR only when
   the user asks or the factory ready-to-merge gate has passed for it, as
@@ -573,8 +583,10 @@ state's `hooks` records, per
 [publishing](references/publishing.md#open-the-pr)), checks with exit
 statuses, review verdicts and models, validation outcome and limits, every
 escalation with its trigger, remaining conditions (CI, generated files,
-affected checks, deferred validation), the task worktree path, and the task
-state path. Run `task_state missing --repo <owner>/<repo> --task <task>`
+affected checks, deferred validation), the conductor usage recorded at publish
+(from `task_state show`'s `usage`, with any notes on fields that could not be
+split), the task worktree path, and the task state path. Run `task_state
+missing --repo <owner>/<repo> --task <task>`
 for a task that reached a PR and report any missing Evaluability fields.
 
 When the task is finished (published, or stopped and the user does not
