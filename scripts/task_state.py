@@ -7,8 +7,9 @@ State lives outside the target repo and its worktree, under
   events.jsonl   append-only events, one JSON object per line
   issue.md       frozen issue text and design-changing comments
 
-Commands: init, base, freeze-issue, inputs, procedure, check, operator-validation,
-dispatch, run, escalation, hooks, usage, head, publish, show, missing. See
+Commands: intake, init, base, freeze-issue, inputs, procedure, procedures,
+check, operator-validation, dispatch, record-turn, run, escalation, hooks,
+usage, head, publish, show, missing. See
 skills/issue-pipeline/references/state.md.
 """
 
@@ -1370,6 +1371,100 @@ def cmd_inputs(args):
     return 0
 
 
+def cmd_intake(args):
+    """Initialize a task, freeze its issue text and copy it for workers."""
+    directory = task_dir(args.root, args.repo, args.task)
+    if (directory / "events.jsonl").exists():
+        raise StateError(f"task already initialized: {directory}")
+    if args.input == "-":
+        content = sys.stdin.buffer.read()
+    else:
+        content = Path(args.input).read_bytes()
+    if not content:
+        raise StateError("frozen issue input is empty")
+    if not args.dir.strip():
+        raise StateError("--dir must not be empty")
+    digest = hashlib.sha256(content).hexdigest()
+    comments = list(dict.fromkeys(args.comment or []))
+    destination = Path(args.dir).resolve() / "issue.md"
+    if destination.exists() and destination.read_bytes() != content:
+        raise StateError(f"{destination} exists with different content")
+    directory.mkdir(parents=True, exist_ok=True)
+    append_event(directory, {"event": "init", "repo": args.repo, "task": args.task})
+    (directory / "issue.md").write_bytes(content)
+    append_event(
+        directory,
+        {
+            "event": "issue",
+            "file": "issue.md",
+            "sha256": digest,
+            "source": args.source,
+            "comments": comments,
+        },
+    )
+    if not destination.exists():
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content)
+    append_event(
+        directory,
+        {"event": "inputs", "file": str(destination), "sha256": digest},
+    )
+    print(
+        json.dumps(
+            {
+                "task_dir": str(directory),
+                "file": str(directory / "issue.md"),
+                "sha256": digest,
+                "source": args.source,
+                "comments": comments,
+                "inputs": {"file": str(destination), "sha256": digest},
+            }
+        )
+    )
+    return 0
+
+
+def cmd_procedures(args):
+    directory = task_dir(args.root, args.repo, args.task)
+    read_events(directory)
+    if not args.procedure:
+        raise StateError("give at least one --procedure <phase>=<path>")
+    entries = []
+    seen = set()
+    for item in args.procedure:
+        if "=" not in item:
+            raise StateError(f"--procedure needs <phase>=<path>, got {item!r}")
+        phase, path = (part.strip() for part in item.split("=", 1))
+        if phase not in PHASES:
+            raise StateError(f"--procedure phase must be one of {', '.join(PHASES)}")
+        if not path:
+            raise StateError("--procedure path must not be empty")
+        if phase in seen:
+            raise StateError(f"duplicate --procedure for phase {phase!r}")
+        seen.add(phase)
+        entries.append((phase, path))
+    repo_commit = check_sha(args.repo_commit, "--repo-commit", full=False)
+    for phase, path in entries:
+        append_event(
+            directory,
+            {
+                "event": "procedure",
+                "phase": phase,
+                "path": path,
+                "repo_commit": repo_commit,
+            },
+        )
+    print(
+        json.dumps(
+            {
+                phase: {"path": path, "repo_commit": repo_commit}
+                for phase, path in entries
+            }
+        )
+    )
+    return 0
+
+
 def cmd_procedure(args):
     directory = task_dir(args.root, args.repo, args.task)
     read_events(directory)
@@ -1473,42 +1568,88 @@ def cmd_operator_validation(args):
     return 0
 
 
+def make_dispatch(session, agent, phase, title):
+    for value, label in ((session, "--session"), (agent, "--agent")):
+        if not SESSION_RE.fullmatch(value or ""):
+            raise StateError(f"{label} must be one word, got {value!r}")
+    if phase not in RUN_PHASES:
+        raise StateError(f"--phase must be one of {', '.join(RUN_PHASES)}")
+    if not (title or "").strip():
+        raise StateError("--title must not be empty")
+    return {
+        "event": "dispatch",
+        "session": session,
+        "agent": agent,
+        "phase": phase,
+        "title": title,
+    }
+
+
+def existing_dispatch(events, record):
+    """Return the matching dispatch event, or None; refuse a conflicting one."""
+    for event in events:
+        if event["event"] == "dispatch" and event["session"] == record["session"]:
+            if all(event.get(key) == record[key] for key in record):
+                return event
+            raise StateError(
+                f"session {record['session']} is already dispatched as "
+                f"{event['agent']} {event['phase']} {event['title']!r}"
+            )
+    return None
+
+
 def cmd_dispatch(args):
     directory = task_dir(args.root, args.repo, args.task)
     events = read_events(directory)
-    for value, label in ((args.session, "--session"), (args.agent, "--agent")):
-        if not SESSION_RE.fullmatch(value):
-            raise StateError(f"{label} must be one word, got {value!r}")
-    if not args.title.strip():
-        raise StateError("--title must not be empty")
-    record = {
-        "event": "dispatch",
-        "session": args.session,
-        "agent": args.agent,
-        "phase": args.phase,
-        "title": args.title,
-    }
-    for event in events:
-        if event["event"] == "dispatch" and event["session"] == args.session:
-            if all(event.get(key) == record[key] for key in record):
-                return 0
+    record = make_dispatch(args.session, args.agent, args.phase, args.title)
+    escalation = None
+    values = (args.escalate_from, args.escalate_to, args.trigger)
+    if any(value is not None for value in values):
+        if not all(value is not None for value in values):
             raise StateError(
-                f"session {args.session} is already dispatched as "
-                f"{event['agent']} {event['phase']} {event['title']!r}"
+                "--escalate-from, --escalate-to and --trigger go together"
             )
+        if not args.escalate_from.strip() or not args.escalate_to.strip():
+            raise StateError("--escalate-from and --escalate-to must not be empty")
+        if args.trigger not in ESCALATION_TRIGGERS:
+            raise StateError(
+                "--trigger must be one of " + ", ".join(ESCALATION_TRIGGERS)
+            )
+        escalation = (args.escalate_from, args.escalate_to, args.trigger)
+    existing = existing_dispatch(events, record)
+    if existing is not None:
+        if escalation is not None and not any(
+            event["event"] == "escalation"
+            and (
+                event["from"],
+                event["to"],
+                event["trigger"],
+            )
+            == escalation
+            for event in events
+        ):
+            raise StateError(
+                f"session {record['session']} is already dispatched; "
+                "cannot record an escalation after it"
+            )
+        return 0
+    if escalation is not None:
+        append_event(
+            directory,
+            {
+                "event": "escalation",
+                "from": escalation[0],
+                "to": escalation[1],
+                "trigger": escalation[2],
+            },
+        )
     append_event(directory, record)
     return 0
 
 
-def cmd_run(args):
-    directory = task_dir(args.root, args.repo, args.task)
-    events = read_events(directory)
+def parse_run_request(args):
     if bool(args.input) == bool(args.field):
         raise StateError("give exactly one of --input or --field")
-    if args.import_checks and not args.from_report:
-        raise StateError("--import-checks requires --from-report")
-    if args.head is not None and not args.import_checks:
-        raise StateError("--head goes with --import-checks and --from-report")
     if args.input:
         if args.input == "-":
             text = sys.stdin.read()
@@ -1522,6 +1663,14 @@ def cmd_run(args):
             "run record `escalations` must be `none` or "
             "`<from> -> <to>: <trigger>; ...`"
         )
+    return fields
+
+
+def resolve_run(args, events, fields, dispatch=None):
+    if args.import_checks and not args.from_report:
+        raise StateError("--import-checks requires --from-report")
+    if args.head is not None and not args.import_checks:
+        raise StateError("--head goes with --import-checks and --from-report")
     report = None
     if args.from_report:
         report_path = Path(args.from_report)
@@ -1543,11 +1692,16 @@ def cmd_run(args):
             raise StateError("--verdict is required unless --from-report is given")
         verdict = args.verdict
     session = session_id(fields["session"])
-    dispatch = dispatch_for_session(events, session)
+    if dispatch is None:
+        dispatch = dispatch_for_session(events, session)
     if dispatch is None:
         raise StateError(
             f"session {session} has no dispatch record; run `dispatch` right "
             "after sys_session_create"
+        )
+    if dispatch["session"] != session:
+        raise StateError(
+            f"run record session {session} does not match its dispatch record"
         )
     if agent_name(fields["agent"]) != dispatch["agent"]:
         raise StateError(
@@ -1583,6 +1737,10 @@ def cmd_run(args):
             if head:
                 event["head"] = head
             check_events.append(event)
+    return dispatch, report, verdict, head, check_events
+
+
+def append_run(directory, fields, dispatch, verdict, check_events):
     append_event(
         directory,
         {
@@ -1594,6 +1752,71 @@ def cmd_run(args):
     )
     for event in check_events:
         append_event(directory, event)
+
+
+def cmd_record_turn(args):
+    """Record a reported turn's dispatch, run and imported checks in one call."""
+    directory = task_dir(args.root, args.repo, args.task)
+    events = read_events(directory)
+    args.import_checks = True
+    fields = parse_run_request(args)
+    run_session = session_id(fields["session"])
+    if not run_session:
+        raise StateError("run record session is empty")
+    if args.session is not None and args.session != run_session:
+        raise StateError(
+            f"run record session {run_session} does not match --session "
+            f"{args.session}"
+        )
+    session = run_session
+    dispatch = dispatch_for_session(events, session)
+    if dispatch is not None:
+        if args.agent is not None and args.agent != dispatch["agent"]:
+            raise StateError(
+                f"--agent {args.agent!r} does not match the dispatched agent "
+                f"{dispatch['agent']!r} for session {session}"
+            )
+        if args.phase is not None and args.phase != dispatch["phase"]:
+            raise StateError(
+                f"--phase {args.phase!r} does not match the dispatched phase "
+                f"{dispatch['phase']!r} for session {session}"
+            )
+        if args.title is not None and args.title != dispatch["title"]:
+            raise StateError(
+                f"--title {args.title!r} does not match the dispatched title "
+                f"{dispatch['title']!r} for session {session}"
+            )
+    else:
+        missing = [
+            label
+            for value, label in (
+                (args.agent, "--agent"),
+                (args.phase, "--phase"),
+                (args.title, "--title"),
+            )
+            if value is None
+        ]
+        if missing:
+            raise StateError(
+                f"session {session} has no dispatch record; pass "
+                + ", ".join(missing)
+            )
+        dispatch = make_dispatch(session, args.agent, args.phase, args.title)
+    dispatch, report, verdict, head, check_events = resolve_run(
+        args, events, fields, dispatch
+    )
+    if existing_dispatch(events, dispatch) is None:
+        append_event(directory, dispatch)
+    append_run(directory, fields, dispatch, verdict, check_events)
+    return 0
+
+
+def cmd_run(args):
+    directory = task_dir(args.root, args.repo, args.task)
+    events = read_events(directory)
+    fields = parse_run_request(args)
+    dispatch, report, verdict, head, check_events = resolve_run(args, events, fields)
+    append_run(directory, fields, dispatch, verdict, check_events)
     return 0
 
 
@@ -1805,6 +2028,19 @@ def build_parser():
     p.add_argument("--base-sha")
     p.set_defaults(handler=cmd_init)
 
+    p = task_parser(
+        sub, "intake", "initialize a task, freeze its issue and copy it for workers"
+    )
+    p.add_argument("--input", required=True, help="file, or - for stdin")
+    p.add_argument("--source", help="issue URL or source")
+    p.add_argument("--comment", action="append", default=[], help="included comment id")
+    p.add_argument(
+        "--dir",
+        required=True,
+        help="directory for the worker copy, e.g. <checkout>/.worktrees/<task>.inputs",
+    )
+    p.set_defaults(handler=cmd_intake)
+
     p = task_parser(sub, "base", "record the base branch and SHA")
     p.add_argument("--branch", required=True)
     p.add_argument("--sha", required=True)
@@ -1829,6 +2065,17 @@ def build_parser():
     p.add_argument("--path", required=True)
     p.add_argument("--repo-commit", required=True)
     p.set_defaults(handler=cmd_procedure)
+
+    p = task_parser(sub, "procedures", "record every resolved phase procedure")
+    p.add_argument(
+        "--procedure",
+        action="append",
+        default=[],
+        metavar="PHASE=PATH",
+        help="a phase procedure to record (repeat for each phase)",
+    )
+    p.add_argument("--repo-commit", required=True)
+    p.set_defaults(handler=cmd_procedures)
 
     p = task_parser(sub, "check", "record a check command and exit status")
     p.add_argument("--command", required=True)
@@ -1864,7 +2111,54 @@ def build_parser():
     p.add_argument("--agent", required=True, help="roster agent name, with any suffix")
     p.add_argument("--phase", required=True, choices=RUN_PHASES)
     p.add_argument("--title", required=True)
+    p.add_argument(
+        "--escalate-from",
+        metavar="AGENT",
+        help="record an escalation from AGENT before this dispatch",
+    )
+    p.add_argument(
+        "--escalate-to",
+        metavar="AGENT",
+        help="record an escalation to AGENT before this dispatch",
+    )
+    p.add_argument(
+        "--trigger",
+        choices=ESCALATION_TRIGGERS,
+        help="the escalation trigger (with --escalate-from and --escalate-to)",
+    )
     p.set_defaults(handler=cmd_dispatch)
+
+    p = task_parser(
+        sub,
+        "record-turn",
+        "record a reported worker turn's dispatch, run record and checks",
+    )
+    p.add_argument(
+        "--session",
+        help="conversation id (default: the run block's session; with --agent, "
+        "--phase and --title it records a missing dispatch)",
+    )
+    p.add_argument("--agent", help="agent name when recording a missing dispatch")
+    p.add_argument("--phase", choices=RUN_PHASES, help="phase for a missing dispatch")
+    p.add_argument("--title", help="title for a missing dispatch")
+    p.add_argument(
+        "--report",
+        dest="from_report",
+        required=True,
+        metavar="PATH",
+        help="worker's report file",
+    )
+    p.add_argument(
+        "--head",
+        help="snapshot head SHA for the report's imported checks",
+    )
+    p.add_argument("--input", help="file with an AGENT-KIT-RUN block, or - for stdin")
+    p.add_argument("--field", action="append", default=[], help="KEY=VALUE run field")
+    p.add_argument(
+        "--verdict",
+        help="must agree with the report's verdict when given",
+    )
+    p.set_defaults(handler=cmd_record_turn)
 
     p = task_parser(sub, "run", "record one worker session's AGENT-KIT-RUN block")
     p.add_argument("--input", help="file with an AGENT-KIT-RUN block, or - for stdin")

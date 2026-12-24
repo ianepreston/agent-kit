@@ -1,7 +1,7 @@
-# Task state (`scripts/task_state.py`)
+# Task state (`scripts/task_state.py`) and prep helpers
 
 The conductor records issue-pipeline task state in agent-kit's checkout,
-outside the target repo and its worktree:
+outside the target repo and worktree:
 
 ```text
 <agent-kit>/state/tasks/<owner>/<repo>/<task>/
@@ -9,33 +9,93 @@ outside the target repo and its worktree:
   issue.md        the frozen issue text and design-changing comments
 ```
 
-`<owner>` and `<repo>` are lowercased (GitHub names are case-insensitive)
-and nested rather than joined, so `a-b/c` and `a/b-c` cannot collide.
-`state/` is git-ignored in agent-kit. The conductor's file-writing tools are
-denied, so it records state only by running the script from its shell. The
-kit checkout path is rendered into the conductor's prompt by `install`; use
-that path for `<kit>`. Never edit `events.jsonl` by hand, and never put
-credentials, secret values or private logs in it.
+`<owner>` and `<repo>` are lowercased and nested so `a-b/c` and `a/b-c`
+cannot collide; `state/` is git-ignored. Record state only by running
+`python3 "$kit/scripts/task_state.py" <command> --repo <owner>/<repo> --task
+<task> ...` from your shell (file-writing tools are denied). Never edit
+`events.jsonl` by hand or put credentials, secrets or private logs in it.
+All commands accept `--root <dir>` (default `<agent-kit>/state/tasks`). The
+scripts use only the Python 3 standard library.
 
-Every command that takes text (`freeze-issue`, `run`, `usage`) reads it from
-stdin with `--input -`, because the conductor cannot write a file. Feed it with
-a quoted heredoc (`<<'EOF'`, so the shell expands nothing: a `$0.12` in a
-`usage:` line stays as written) whose delimiter does not occur in the text, or
-with a pipe from `gh ... --jq` or a tool result.
+Commands that take text (`intake`, `freeze-issue`, `run`, `record-turn`,
+`usage`) read stdin with `--input -` or `--report -`, because you cannot
+write a file; feed them a pipe from `gh`/a tool result or a quoted heredoc
+(`<<'EOF'`, so `$0.12` stays as written) with a delimiter absent from the
+text. Never use an unquoted heredoc, `echo` or a temporary file.
 
-Run from any target repo:
+## Prep helpers (`scripts/pipeline.py`)
 
-```sh
-kit=<agent-kit checkout path from your prompt>
-python3 "$kit/scripts/task_state.py" <command> --repo <owner>/<repo> --task <task> ...
-```
+`pipeline.py` runs the git and dev-environment chains the conductor would
+otherwise run step by step. It writes only git worktrees/objects for a
+snapshot and task state under `state/`; it needs no temporary input file and
+prints JSON on stdout. Task commands accept `--root`, `--repo` and `--task`.
 
-`<task>` is a short name for the task, for example `issue-<N>` or the task
-branch slug; use the same value in every command. `--repo` is `owner/name`.
-All commands accept `--root <dir>` (default: `<agent-kit>/state/tasks`) for
-tests. The script uses only the Python 3 standard library.
+- `task-prep --repo --task --checkout <checkout> --branch <branch>
+  --base-branch <default> --base <ref> --base-sha <sha> [--prefix
+  "<command_prefix>"]` creates `.worktrees/<task>` on the new task branch
+  `<branch>` at the resolved base, verifies its root, branch and HEAD,
+  records the base (`--base-branch` and `--base-sha`, like `base`), creates detached
+  `.worktrees/<task>-base` at the base SHA, and with `--prefix` warms the
+  task worktree and records the hooks outcome. It refuses an existing base,
+  an existing worktree path, or a `<branch>` equal to `--base-branch`.
+  Prints the worktree paths, base and hooks outcome.
+- `warm-up --worktree <path> --prefix "<command_prefix>" [--repo --task]`
+  hashes the shared hooks directory before and after
+  `(<command_prefix> true)` in the worktree, records one `hooks` event with
+  step `warm-up` when `--repo --task` are given (otherwise only prints), and
+  prints `outcome` (`unchanged` or `changed`), `changed` paths and
+  `hooks_dir`. A non-zero command exits with its status after printing the
+  command and output and records nothing.
+- `snapshot --worktree <path>` commits the worktree's uncommitted work
+  (tracked, untracked and index-only changes) through a temporary copy of
+  its real index, with the worktree's HEAD as parent, moving no ref or index
+  entry, and prints `snapshot`, `tree` and `worktree`. It creates no
+  worktree, runs no warm-up, records nothing and refuses a path that is not
+  a worktree root. Run it after each implement turn
+  ([step 3.4](../SKILL.md#3-implement)).
+- `review-prep --repo --task --checkout <checkout> [--worktree
+  .worktrees/<task>] [--cycle <n>] [--prefix "<command_prefix>"]
+  [--snapshot <sha>]` creates detached `.worktrees/<task>-review-<n>` at
+  `--snapshot` (the turn's snapshot from `snapshot` or a repo procedure's
+  own recipe) or, without it, at a new snapshot taken like `snapshot`,
+  warms it when `--prefix` is given, and prints `snapshot`, `tree`,
+  `worktree`, `worktree_abs` and `hooks`.
+- `validate-prep --repo --task --checkout <checkout> --snapshot <sha>
+  [--cycle <n>] [--prefix "<command_prefix>"]` creates detached
+  `.worktrees/<task>-validate-<n>` at the approved snapshot, warms it when
+  `--prefix` is given, and prints `snapshot`, `tree`, `worktree`,
+  `worktree_abs` and `hooks`. It never resolves a branch instead of the
+  snapshot SHA.
+
+`warm-up` hashes the regular files directly in the shared hooks directory
+resolved from the linked worktree (`git rev-parse --path-format=absolute
+--git-path hooks`, respecting `core.hooksPath`), as the read-only recipe in
+[publishing](publishing.md#dev-environment-hook-rewrites) does. Changed paths
+are relative to the checkout when the hooks directory is under it (for
+example `.git/hooks/pre-commit`), otherwise absolute.
 
 ## Commands
+
+### `intake`
+
+```sh
+gh issue view <N> --repo <owner>/<repo> --json title,body,comments --jq '
+  "# " + .title + "\n\n" + .body
+  + ([.comments[] | select(.id == "<id1>" or .id == "<id2>")
+      | "\n\n## Comment " + .id + " by " + .author.login + "\n\n" + .body]
+     | join(""))' |
+  python3 "$kit/scripts/task_state.py" intake --repo <owner>/<repo> \
+    --task <task> --input - --source <issue-url> \
+    --comment <id1> --comment <id2> \
+    --dir <checkout>/.worktrees/<task>.inputs
+```
+
+Initializes the task, freezes the title/body/selected comments as `issue.md`
+with its sha256 and included comment ids, copies it to `<dir>/issue.md` for
+workers and records the copy in one call. With no included comments, drop
+the `+ ([.comments[] ...])` term and every `--comment`. It creates `<dir>`
+and leaves report files there alone; it refuses an initialized task or an
+existing copy with different content.
 
 ### `init`
 
@@ -44,11 +104,8 @@ task_state.py init --repo <owner>/<repo> --task <task> \
   [--base-branch <branch> --base-sha <sha>]
 ```
 
-Creates the task directory and `events.jsonl`. Refuses an already
-initialized task: to continue a task use its existing state (`show`); to
-start over, use a new task name (see
-[reruns](../SKILL.md#reruns-resume-or-start-over)). With `--base-branch` and
-`--base-sha`, also records the base (both or neither).
+Creates the task directory and `events.jsonl`; refuses an initialized task.
+With both base options, records the base too.
 
 ### `base`
 
@@ -57,8 +114,8 @@ task_state.py base --repo <owner>/<repo> --task <task> \
   --branch <default-branch> --sha <origin-default-sha>
 ```
 
-Records the base branch and the freshly fetched base SHA. Refuses to change
-a base already recorded.
+Records the base branch and freshly fetched base SHA; refuses to change a
+base already recorded.
 
 ### `freeze-issue`
 
@@ -68,12 +125,9 @@ task_state.py freeze-issue --repo <owner>/<repo> --task <task> \
 ```
 
 Copies the assembled frozen issue text into `issue.md`, computes its
-SHA-256, and records the sha256, source and the list of included comment
-identifiers (repeat `--comment`; none is recorded as an empty list). The
-conductor passes `--input -` and feeds stdin (a file path also works, for
-tests). The input is the issue body plus the design-changing comments
-selected at intake, verbatim. Re-freezing with different content is
-refused; identical content is idempotent.
+SHA-256 and records the sha256, source and included comment ids (repeat
+`--comment`). Re-freezing with different content is refused; identical
+content and comments are idempotent.
 
 ### `inputs`
 
@@ -82,29 +136,28 @@ task_state.py inputs --repo <owner>/<repo> --task <task> \
   --dir <checkout>/.worktrees/<task>.inputs
 ```
 
-Copies the frozen `issue.md` to `<dir>/issue.md` for workers, after
-checking it still matches its recorded sha256, records the copy's path, and
-prints `{"file": ..., "sha256": ...}`. Workers run in the target checkout,
-and an opencode-native worker's directory gate can refuse a path outside it,
-so the worker copy lives inside the checkout but outside every tracked tree (`.worktrees/` is git-ignored in
-target repos). Worker report files live in the same directory as
-`.worktrees/<task>.inputs/<session>-report.md`
-([report contract](../../delegate/references/report.md#report-file)); `inputs`
-creates the directory and leaves report files alone. The task state's
-`issue.md` stays the canonical copy. Running `inputs` again with the same
-content is a no-op; a copy that differs is refused.
+Copies the frozen `issue.md` to `<dir>/issue.md` after checking its sha256,
+records the copy and prints `{"file": ..., "sha256": ...}`. Workers run in
+the checkout and opencode-native's directory gate can refuse paths outside
+it, so the worker copy lives in `.worktrees/` and report files share its
+directory as `.worktrees/<task>.inputs/<session>-report.md`
+([report contract](../../delegate/references/report.md#report-file)).
+Running again is a no-op; a differing copy is refused.
 
-### `procedure`
+### `procedure` and `procedures`
 
 ```sh
 task_state.py procedure --repo <owner>/<repo> --task <task> \
   --phase implement|review|validate|publish --path <path> --repo-commit <sha>
+task_state.py procedures --repo <owner>/<repo> --task <task> \
+  --repo-commit <sha> --procedure <phase>=<path> [--procedure ...]
 ```
 
-Records the resolved procedure path (repo-relative) and the target repo
-commit (a 7-40 character hex SHA, not a branch name) it was read at: the
-base SHA, since every worker reads its procedure from the procedure
-worktree at the base commit.
+Record resolved procedure path(s) (repo-relative) and the target repo commit
+they were read at (the base SHA, since workers read from the procedure
+worktree). `procedures` records several phases in one call in the order
+given; each phase appears once with a non-empty path, and nothing is
+appended on a bad pair.
 
 ### `check`
 
@@ -116,34 +169,24 @@ task_state.py check --repo <owner>/<repo> --task <task> \
   [--timeout <seconds>] [--agent <dispatched agent>] [--head <sha>]
 ```
 
-Records one check command with its real exit status, an expected passing exit
-status (`--expect`, default 0), and the derived `passed` flag (the exit
-status equals the expected status). Pass `--expect <m>` when the worker's
-`checks:` line has the `(expected <m>)` suffix for a check whose passing exit
-status is nonzero; a check whose exit matches its expected status passes and
-one that differs fails. Or record `--deferred <reason>` for a
-`checks: <command> => deferred: <reason>` line (a check not run; it is not a
-pass and cannot take `--expect`). Record every check a worker reports in its
-`FACTORY-REPORT` and every check the conductor runs (for example
-`git diff --check` at publish). `run --from-report <path> --import-checks`
-imports the report's `checks:` lines as check records for that session
-without retyping, per [run](#run); use `check --session` for a check not
-coming from a report. A timeout (124) is a failed check unless 124
-is its expected status; record it. Give each implement turn's checks `--head
-<snapshot of that turn>`: `missing` counts failed implement checks once per
-distinct `--head` when it looks for a `second-fix-cycle` (checks without
-`--head` count as one). Records written without `expected` replay with an
-expected status of 0.
+Records one check command with its real exit status, expected passing exit
+status (`--expect`, default 0) and derived `passed` flag (exit equals
+expected). Pass `--expect <m>` for a report's `(expected <m>)` suffix, or
+`--deferred <reason>` for a check not run (not a pass; cannot take
+`--expect`). A timeout (124) is a failed check unless 124 is expected.
+Record every check a report reports (`record-turn` imports them) and every
+conductor-run check; without a report use `check`. Give each implement
+turn's checks `--head <snapshot>` (the turn's `pipeline.py snapshot` SHA)
+so `missing` can count failed checks once per distinct head for
+`second-fix-cycle`.
 
-For a worker-reported check, pass `--session <conversation_id>`: the check
-record takes that dispatched session's agent, phase and conversation id from
-its `dispatch` record. An undispatched conversation id is refused. A given
-`--agent` or `--phase` must agree with the dispatch record and is refused
-otherwise; nothing is appended on refusal. Without `--session`, `--agent`
-must be the exact name of an agent of some dispatched session in the task
-(roster name, with any suffix), and an undispatched name is refused. Checks
-with neither `--agent` nor `--session` (for example conductor-run checks such
-as `git diff --check` at publish) need no dispatch record.
+For a worker-reported check, `--session <conversation_id>` derives agent,
+phase and conversation id from the dispatch; a given `--agent`/`--phase`
+must agree. Without `--session`, `--agent` must name an agent of a
+dispatched session. Checks with neither (for example `git diff --check`
+with `--phase publish`) need no dispatch. Records written without
+`expected` replay with expected 0. Nothing is appended on refusal. See
+[Checks](../SKILL.md#checks) for the review decisions.
 
 ### `operator-validation`
 
@@ -152,38 +195,65 @@ task_state.py operator-validation --repo <owner>/<repo> --task <task> \
   --command <exact command> --exit <n> --head <sha> [--note <text>]
 ```
 
-Records a validation command the operator ran outside a worker session, as a
-distinct `operator-validation` event (not a `check` record): role `operator`,
-the exact command, its real exit status, the head SHA it ran at and an optional
-note. Put no personal data (names, accounts, contact details) in the note; who
-ran it is the `operator` role. The conductor records it when the user reports
-the result of a command a worker could not run or a denied action. It is
-validation evidence in `missing`: a validate session with an
-`operator-validation` record needs no validate check, while a recorded validate
-check still needs its validate session. Publication still requires the
-validation to have passed (exit 0).
+Records a validation command the operator ran outside a worker session, as
+a distinct event with role `operator`, exact command, real exit status,
+head SHA and optional note (put no personal data in the note). The
+conductor records it when the user reports a command result a worker could
+not run. It is validation evidence in `missing`: a validate session with an
+`operator-validation` record needs no validate check; publication still
+requires the validation to have passed.
 
 ### `dispatch`
 
 ```sh
 task_state.py dispatch --repo <owner>/<repo> --task <task> \
   --session <conversation_id> --agent <roster agent name> \
-  --phase implement|review|validate --title <title>
+  --phase implement|review|validate --title <title> \
+  [--escalate-from <agent> --escalate-to <agent> \
+   --trigger check-failing|blocking-finding|second-fix-cycle|hard-at-intake]
 ```
 
 Records one worker session. Run it right after `sys_session_create`
-returns, before the first `sys_session_send`, with the returned
-`conversation_id`, the roster agent name (with any suffix, as the run
-record's `agent:` field will give it), the phase the session is for and its
-title. Running it again for the same conversation id with the same values
-is a no-op; different values are refused. Every dispatched session must
-get a run record, and `run` refuses a record for a session that was not
-dispatched; this is how `missing` knows every session the task had.
+returns, before the first `sys_session_send`, with the conversation id,
+roster agent name (with any suffix), phase and title. Same values are
+idempotent; different values are refused. Every dispatched session needs a
+run record and `run`/`record-turn` refuse an undispatched session.
+`--escalate-from`, `--escalate-to` and `--trigger` (all three together)
+record an escalation immediately before the dispatch in one call;
+repeating it is a no-op and adding an escalation after dispatch is refused.
+Record every escalation before the dispatch it causes.
+
+### `record-turn`
+
+```sh
+task_state.py record-turn --repo <owner>/<repo> --task <task> \
+  --report <report-path> [--head <snapshot>] --input - <<'EOF'
+AGENT-KIT-RUN
+...
+END-AGENT-KIT-RUN
+EOF
+```
+
+Records a reported worker turn in one call. It validates the run block and
+the worker's report `FACTORY-REPORT` (all required fields, END line, role
+matching the phase, valid verdict), takes the report's verdict (an optional
+`--verdict` must agree), cross-checks a named `head` against the run block's
+`repo:` head (`head: none` is not compared; a review report always names a
+SHA), appends the run record and imports the report's `checks:` lines as
+check records for the session, applying `--head <snapshot>` to them. It
+creates the session's dispatch when `--session --agent --phase --title` are
+supplied; an existing dispatch must agree with any supplied field, and with
+it already recorded its flags are optional (the session comes from the run
+block). A `--session` must match the run block's session. A malformed or
+inconsistent report is refused with exit 2 and appends nothing. Use `run`
+for a session with no report file or to re-record the same report without
+importing checks again.
+
 ### `run`
 
 ```sh
 task_state.py run --repo <owner>/<repo> --task <task> \
-  --from-report <report-path> --import-checks [--head <snapshot>] \
+  --from-report <report-path> [--import-checks [--head <snapshot>]] \
   --input - <<'EOF'
 AGENT-KIT-RUN
 ...
@@ -191,69 +261,30 @@ END-AGENT-KIT-RUN
 EOF
 ```
 
-(`--field KEY=VALUE`, repeated for every field, is the alternative to
-`--input`.) The worker's report file holds its report body and
-`FACTORY-REPORT` block; the `AGENT-KIT-RUN` block is conductor-built from the
-session, packet and base-checkout check
-([run record](../../delegate/references/report.md#run-record)). The session
-(the conversation id, the first word of `session:`) must have a `dispatch`
-record, the record's `agent:` name must match the dispatched agent, and the
-phase comes from the dispatch.
+(`--field KEY=VALUE`, repeated, is the alternative to `--input`.) With
+`--from-report`, validates the report, takes its verdict (an optional
+`--verdict` must agree), requires the report's `head` to equal the run
+block's `repo:` head when the report names a SHA (except `head: none`), and
+refuses any malformed or inconsistent report with exit 2, appending nothing.
+`--import-checks` appends one check event per report `checks:` line for the
+same session: `none` appends none, `exit <n>` records exit with expected 0,
+`(expected <m>)` records expected `<m>`, and `deferred: <reason>` records a
+deferred check (`passed: false`). `--head` goes with `--import-checks` and
+sets imported checks' head. Pass `--import-checks` only on the first `run`
+for each new report, or recording it again duplicates its checks. Without
+`--from-report`, `--verdict` is required (`APPROVE`, `REQUEST_CHANGES` or
+`BLOCKED` for review; `DONE` or `BLOCKED` for implement or validate); use it
+for a session with no report file, `--verdict BLOCKED`.
 
-With `--from-report <path>` the command reads the worker's report file,
-parses the last `FACTORY-REPORT` block ([report
-contract](../../delegate/references/report.md#factory-report)) and validates
-it: every required field (`role`, `head`, `pr`, at least one `checks:` line,
-`verdict`, `still-running`), its `END-FACTORY-REPORT` line with no content
-after it, no unknown or duplicate fields, valid `checks:` line syntax, a role
-matching the session's phase, a `head` that is a commit SHA or `none` (a
-review report names a SHA), and a verdict valid for the role. It takes the
-verdict from the report, so `--verdict` is not retyped; with both,
-`--verdict` must agree with the report. When the report's `head` names a
-SHA, it must equal the `head` in the run record's `repo:` line
-(case-insensitive). A report `head: none` is not compared: an implementer
-handing off uncommitted edits reports `none` while the run record's `repo:`
-head is the conductor's snapshot. A review report always names a SHA, so it
-is always compared. The command refuses a malformed or incomplete report, or
-a disagreement, with a clear error and exit 2, appending nothing. A missing report file or a malformed
-report is treated as a missing report per `delegate` step 6.
-
-`--import-checks` (which requires `--from-report`) appends one `check` event
-per report `checks:` line for the same session: `checks: none` appends none,
-`<command> => exit <n>` records exit `<n>` with expected 0,
-`(expected <m>)` records expected `<m>`, and `<command> => deferred:
-<reason>` records a deferred check (`passed: false`). `--head <snapshot>`
-with `--import-checks` sets the head on every imported check (needed for
-implement turns, as in [check](#check)). Pass `--import-checks` only on the
-first `run` for each new report: recording the same report again with it
-appends its checks a second time.
-
-Without `--from-report`, `--verdict` is required and is checked against
-[the report contract](../../delegate/references/report.md#factory-report):
-`APPROVE`, `REQUEST_CHANGES` or `BLOCKED` for a review session; `DONE` or
-`BLOCKED` for an implement or validate session. Use it when a session ends
-with no report file, with `--verdict BLOCKED`.
-
-Parses the last `AGENT-KIT-RUN` block (fields from
-[the run record](../../delegate/references/report.md#run-record)) and
-appends it. There is one run record per worker **session**, as `delegate`
-defines it: record it after the session's first collected report, and
-record it again after every later turn of the same session (a correction,
-a continuation, a fix turn: its usage and verdict change). The latest record
-of an implement session marks the final implement turn, so record it before
-the next review is dispatched. `show` keys runs by the session's
-conversation id (the first word of `session`) and keeps the latest record
-for each, with `updates` counting the replaced ones; `events.jsonl` keeps
-every version. An escalation starts a new session, so it gets its own
-record. Every field is required: `task`, `session`, `agent`,
+The run record fields are all required: `task`, `session`, `agent`,
 `agent-kit`, `intended`, `resolved`, `usage`, `mismatch`, `procedure`,
 `repo`, `refs`, `corrections`, `base-checkout`, `escalations`. `resolved`
-must have the form `<harness> <model> effort <effort>`; those values come
-from the session's own info (`sys_session_get_info`), not from the tier
-file. `escalations` must be `none` or `<from> -> <to>: <trigger>; ...`; the
-escalated-to session's record lists the escalation that started it. Every
-dispatched session still needs its run record, and `missing` reports any
-without one.
+must be `<harness> <model> effort <effort>` from the session info, not the
+tier file; `escalations` is `none` or `<from> -> <to>: <trigger>; ...`.
+Record again after every later turn of the same session (a correction,
+continuation or fix turn): `show` keeps the latest record per session with
+`updates` counting replacements, and `events.jsonl` keeps every version.
+An escalation starts a new session with its own record.
 
 ### `escalation`
 
@@ -263,13 +294,10 @@ task_state.py escalation --repo <owner>/<repo> --task <task> \
   --trigger check-failing|blocking-finding|second-fix-cycle|hard-at-intake
 ```
 
-Records one escalation with its trigger. Record it before the dispatch it
-causes. Record every move from `builder` to `builder-strong` and the
-trigger that caused it. `--from` and `--to` are the agent names exactly as
-the run records' `agent:` field gives them (the roster names, with any
-suffix), so `missing` can match the escalation to the sessions. Each
-trigger except `hard-at-intake` needs evidence recorded before the
-escalation (see `missing`).
+Records one escalation and its trigger; `--from`/`--to` are roster agent
+names as the run records give them. Record it before the dispatch it causes.
+Every trigger except `hard-at-intake` needs evidence recorded before the
+escalation (see [`missing`](#missing)).
 
 ### `hooks`
 
@@ -279,23 +307,16 @@ task_state.py hooks --repo <owner>/<repo> --task <task> \
   (--unchanged | --changed <hook path> [--changed <hook path>]...)
 ```
 
-Records the outcome of one conductor step that runs the dev-environment
-prefix: a `warm-up` of a fresh worktree or the `commit`, with the shared git
-hooks hashed before and after it per
+Records the outcome of one step that runs the dev-environment prefix: a
+warm-up of a fresh worktree or the commit, with shared hooks hashed before
+and after per
 [publishing](publishing.md#dev-environment-hook-rewrites). `--worktree` is
-the worktree the step ran in, as the conductor names it (for example
-`.worktrees/<task>-review-1`). Give `--unchanged` when the two hash
-listings match, or one `--changed` per hook path whose hash changed,
-appeared or disappeared (duplicates are recorded once). Exactly one of the
-two is required, and empty paths are refused. Record every warm-up and
-commit, unchanged ones too, right after the after-hash: a resuming
-conductor rebuilds the final report and PR body's hooks field from these
-records alone. Records are appended, one per step run; a step run again (a
-second commit, a warm-up redone after a resume) gets its own record.
-`missing` does not require them: whether a warm-up ran depends on the
-manifest, which task state does not read. A step with no record is
-reported as not recorded, never as `none`
-([PR body](publishing.md#open-the-pr)).
+the worktree as the conductor names it (for example
+`.worktrees/<task>-review-1`). `--unchanged` when the listings match, or one
+`--changed` per hook path whose hash changed, appeared or disappeared
+(duplicates once). Record every warm-up and commit, unchanged too; records
+are appended, each step run gets its own, and `missing` does not require
+them. A step with no record is reported as `not recorded`, never `none`.
 
 ### `head`
 
@@ -303,8 +324,7 @@ reported as not recorded, never as `none`
 task_state.py head --repo <owner>/<repo> --task <task> --sha <sha> --tree <tree>
 ```
 
-Records the final head SHA and its tree SHA. The latest record is the
-final head.
+Records the final head SHA and its tree SHA; the latest record is final.
 
 ### `publish`
 
@@ -314,11 +334,10 @@ task_state.py publish --repo <owner>/<repo> --task <task> --pr <url> \
   --reviewed-head <sha> --reviewed-tree <tree>
 ```
 
-Records the publication. It computes `tree_match` by comparing the
-published tree with the reviewed tree, not the head SHAs; the command exits
-1 when they differ (the record is still appended). Record this only after
-the verification commands in
-[publication](publishing.md#verify-by-tree-not-by-sha).
+Records the publication and compares published tree with reviewed tree (not
+head SHAs). Exits 1 when they differ, after appending; record it only after
+the tree verification in
+[publishing](publishing.md#verify-by-tree-not-by-sha).
 
 ### `usage`
 
@@ -329,41 +348,36 @@ task_state.py usage --repo <owner>/<repo> --task <task> \
 EOF
 ```
 
-Records the conductor session's own usage as an append-only `usage` event.
-Record it at publish, after `task_state publish`. Get the input from
-`sys_session_get_info(session_id=..., include_usage=true)` and pass the whole
-JSON or just its `usage` object on stdin with `--input -` (a file path also
-works, for tests). The conductor session id is required: `--session`, or the
+Records the conductor session's own usage at publish as an append-only
+event. Get the input from `sys_session_get_info(session_id=...,
+include_usage=true)` and pass the whole JSON or its `usage` object on stdin
+with `--input -`. The conductor session id is required: `--session`, or the
 input's `session_id` when `--session` is absent.
 
-The input is the session's running total (the session plus its sub-agents)
-from its start, so one conductor session that drives several tasks in turn
-(a factory batch) reports every earlier task in it too. The event therefore
-keeps three views:
+The input is the session's running total (session plus sub-agents), so one
+conductor session driving several tasks reports earlier tasks too. The
+event keeps three views:
 
 - `cumulative`: the raw snapshot, `total` and per-model `by_model` tokens
   (`tokens`, `in`, `out`, `cache_read`) and cost (`cost_usd`, or `null` when
-  the model is unpriced, hidden or cost 0) for the session so far.
+  unpriced, hidden or 0) for the session so far;
 - `baseline` and `segment`: the latest earlier snapshot of the same session
-  in any task log of the repo (this task's included), found as the one with
-  the most tokens that this snapshot still contains, recorded as `task`, `at`
-  and `tokens`; and this snapshot minus it. With no earlier snapshot
-  (`baseline: null`, the usual standalone run of one task per session) the
-  segment is the whole snapshot. A cost difference is `null` when either side
-  is unpriced. An earlier snapshot of the session that this one does not
-  contain is not used and is named in `notes`.
-- `total` and `by_model`: the task's own usage, the sum of the segments of
-  every `usage` event in this task. For each model `by_model` also records
-  `workers` (summed from the latest run record of every worker session in
-  the task) and `conductor` (the task's usage minus its workers).
+  in any task log of the repo with the most tokens this snapshot still
+  contains, recorded as `task`, `at` and `tokens`, and this snapshot minus
+  it. With no earlier snapshot (`baseline: null`, the usual one-task
+  session) the segment is the whole snapshot. A cost difference is `null`
+  when either side is unpriced; an earlier snapshot not contained here is
+  not used and is named in `notes`;
+- `total` and `by_model`: the task's own usage, the sum of every `usage`
+  event's segment in this task. For each model, `by_model` also records
+  `workers` (from the latest run record of every worker session) and
+  `conductor` (task usage minus workers).
 
-A field that cannot be split is `null` and named in `notes`: an unpriced
-model has no conductor cost share, a priced run-record line has no token
-breakdown so conductor tokens cannot be split, and worker usage above the
-task's usage is reported instead of going negative. Usage between two
-snapshots belongs to the task that records the later one, so record usage
-whenever a task's work in the session ends (each publish, and again after
-resumed work on an already published task). Recording it again appends a
+Fields that cannot be split are `null` and named in `notes` (unpriced model,
+priced run-record line without a token breakdown, workers above task usage).
+Usage between two snapshots belongs to the task that records the later one;
+record usage whenever a task's work in the session ends (each publish, and
+again after resumed work on a published task). Recording again appends a
 later event; `show` exposes the latest.
 
 ### `show`
@@ -374,12 +388,10 @@ task_state.py show --repo <owner>/<repo> --task <task>
 
 Replays `events.jsonl` into one JSON summary: `base`, `issue`, `inputs`,
 `procedures`, `checks`, `operator_validations`, `runs` (one per session),
-`escalations`, `hooks` (every hooks record in order, with `step`,
-`worktree`, `outcome` and `changed` paths), `usage` (the latest usage event,
-with `session`, `baseline`, `cumulative`, the task's `total` and `by_model`
-including `workers` and `conductor`, and `notes`),
-`head`, `publish`, plus the list of event types seen. Exits 2 if the task does
-not exist.
+`escalations`, `hooks` (each in order with `step`, `worktree`, `outcome`,
+`changed`), `usage` (latest event with `session`, `baseline`,
+`cumulative`, `total`, `by_model` including `workers`/`conductor`, `notes`),
+`head`, `publish` and `events`. Exits 2 if the task does not exist.
 
 ### `missing`
 
@@ -387,54 +399,39 @@ not exist.
 task_state.py missing --repo <owner>/<repo> --task <task>
 ```
 
-Reports which Evaluability-required fields are still missing for a task
-that reached a PR. Prints JSON:
+Reports missing Evaluability-required fields for a task that reached a PR:
 
 ```json
 {"repo": "owner/name", "task": "...", "reached_pr": true,
  "complete": false, "missing": ["..."]}
 ```
 
-Exits 0 when nothing is missing and 1 when something is missing. A task
-that does not exist is an error like any other: exit 2 with the reason on
-stderr and no JSON. It checks:
+Exits 0 when complete, 1 when missing anything, 2 if the task does not
+exist. It checks:
 
-- base SHA and base branch;
-- frozen `issue.md` present, matching its recorded sha256, with an included
-  comments list;
-- `implement` and `review` procedure paths with the repo commit they were
-  read at (and any recorded `validate`/`publish` procedure has both);
-- at least one check with a command and exit status, and every check has an
-  exit status or a deferral reason (a deferred check has `passed: false`);
-- every run record has all `AGENT-KIT-RUN` fields, `resolved` harness,
-  model and effort, a phase, a verdict valid for that phase, and a
-  parseable `escalations` field;
-- sessions: every dispatched session has a run record and every run record
-  belongs to a dispatched session (matched by conversation id); at least
-  one `implement` and one `review` session; a `validate` session whenever a
-  `validate` check is recorded, and a `validate` check or an
-  `operator-validation` record whenever a `validate` session is recorded;
-- operator-run validation records: role `operator`, command, exit status and
-  head SHA (the note is optional);
+- base SHA and branch; frozen `issue.md` matching its sha256 with an
+  included comments list; `implement` and `review` procedure paths and repo
+  commits (and any recorded `validate`/`publish` procedure);
+- at least one check with a command and exit status; every check has an
+  exit status or deferral reason;
+- every run record has all `AGENT-KIT-RUN` fields, valid `resolved`,
+  phase, valid verdict for that phase and parseable `escalations`;
+- every dispatched session has a run record and every run record belongs
+  to a dispatched session; at least one `implement` and one `review`
+  session; a `validate` session when validate checks exist, and a validate
+  check or `operator-validation` record when a validate session exists;
+- operator records: role `operator`, command, exit status and head SHA;
 - review after the last change: the last review session is dispatched
-  after the latest implement run record, its verdict is `APPROVE`, and at
-  publication its run record's `repo:` head is the publication's reviewed
-  head;
-- escalations agree both ways: every escalation event has a trigger, an
-  `implement` session of its `--to` agent is dispatched after it, and that
-  agent's run record lists it in `escalations`; every escalation a run
-  record lists has a matching escalation event (same from, to and trigger);
-- each escalation's trigger is shown by what was recorded before it:
-  - `blocking-finding`: a review session dispatched before it whose
-    verdict is `REQUEST_CHANGES`;
-  - `check-failing`: a failed (not `passed`: exit status differs from its
-    expected status) implement check;
-  - `second-fix-cycle`: at least two fix-cycle triggers, counting each
-    `REQUEST_CHANGES` review session and each distinct `--head` among
-    failed implement checks;
-  - `hard-at-intake`: none needed (the user said so at intake);
-- final head SHA and tree;
-- publication PR URL, published head/tree, reviewed head/tree, tree match
-  true, and a reviewed tree equal to the final head tree;
-- a conductor usage event at publish: a published task with no `usage` event
-  is missing it (`task_state.py usage`).
+  after the latest implement run, has verdict `APPROVE`, and at publication
+  its run record's `repo:` head equals the reviewed head;
+- escalations agree both ways: each escalation has a trigger, an implement
+  session of its `--to` agent dispatched after it, and that agent's run
+  record lists it; each listed escalation has a matching event; and each
+  trigger has prior evidence (`blocking-finding`: earlier review with
+  `REQUEST_CHANGES`; `check-failing`: earlier failed implement check;
+  `second-fix-cycle`: at least two fix-cycle triggers, counting
+  `REQUEST_CHANGES` reviews and distinct `--head` values of failed implement
+  checks; `hard-at-intake`: none);
+- final head SHA and tree; publication PR URL, published/reviewed
+  head/tree, `tree_match` true, reviewed tree equal to final head tree;
+- a conductor `usage` event for a published task.

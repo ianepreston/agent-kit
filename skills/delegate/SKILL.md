@@ -25,8 +25,7 @@ in that repo's checkout.
 | question about a codebase | scout | `explore` | `scout` |
 | bounded implementation | builder | `implement` | `builder`; `builder-strong` on escalation |
 
-The agent names carry the roster's suffix, if any: use the rows of the
-roster in your prompt, and their `agent_id`, not these bare names.
+Use the roster's exact agent names and `agent_id`, with any suffix.
 
 **Critic vendor.** The critic's vendor must differ from the vendor of the
 model that implemented the change. Find the implementer: a worker you
@@ -64,36 +63,20 @@ Record the procedure path and the repo commit it was read at.
 Your workspace is the repo's base checkout. Every worktree goes under
 `<conductor workspace>/.worktrees/<task>`. Workers start in your workspace,
 so give them the worktree path relative to that start directory
-(`.worktrees/<task>`) and absolute
-(`<conductor workspace>/.worktrees/<task>`). The target repo should
-git-ignore `.worktrees/`; when it does not, it shows as untracked in the
-base checkout, and the base-checkout check in step 5 ignores paths under
-`.worktrees/`.
+(`.worktrees/<task>`) and absolute (`<conductor workspace>/.worktrees/<task>`).
+The target repo should git-ignore `.worktrees/`; when it does not, it shows
+as untracked in the base checkout, and the base-checkout check in step 5
+ignores paths under `.worktrees/`.
 
-Resolve base and head from freshly fetched refs. Check the fetch's exit
-status every time: a non-zero exit is a failed refresh, not an empty
-answer. Record the result in `refs`
-([run record](references/report.md#run-record)), including a base branch
-tip that could not be refreshed.
+Resolve base and head from freshly fetched refs per
+[refs](references/report.md#refs): check the fetch's exit status every time
+and record `refs`, including a base tip that could not be refreshed. Never
+continue on local refs as if a failed fetch were fresh.
 
-- **Fetch succeeded**: resolve from `origin/...`. For a PR take
-  `baseRefName`, `headRefOid`, `body` and `url` from
-  `gh pr view <N> --json …`; base is
-  `git merge-base origin/<baseRefName> <head>`.
-- **Fetch failed** (for example ssh needs a key PIN, or git config rewrites
-  an https URL to ssh): do not continue on local refs as if they were
-  fresh. Fall back to `gh`, which uses the gh token rather than ssh: take
-  `headRefOid` and `baseRefName` from
-  `gh pr view <N> --json headRefOid,baseRefName`, and confirm the head
-  commit exists with `gh api repos/<o>/<r>/commits/<sha>` or
-  `gh pr checkout` in the worktree. If the head SHA `gh` reports is not
-  present locally, stop and report it as a blocker; do not review a
-  different commit. Resolve base from the local `origin/<baseRefName>` and
-  record that its tip could not be refreshed.
 - **Review**: a throwaway detached worktree at the head under review:
   `git worktree add --detach .worktrees/<task> <head>`. For uncommitted
   edits use the repo procedure's snapshot recipe and review the snapshot
-  SHA.
+  SHA. `issue-pipeline` uses `pipeline.py review-prep`.
 - **Implement**: an existing worktree the user named if it is under
   `.worktrees/`, or `git worktree add .worktrees/<task> -b <branch>
   origin/<default>` per the repo's `AGENTS.md`. Never the base checkout.
@@ -103,18 +86,17 @@ tip that could not be refreshed.
   `git worktree add --detach .worktrees/<task> <rev>`.
 
 Ensure the report directory exists before dispatch: `issue-pipeline` creates
-`<checkout>/.worktrees/<task>.inputs/` in its `inputs` step; for a standalone
-task run `mkdir -p <checkout>/.worktrees/<task>.inputs`. Workers write their
-report files there and nowhere else
-([report file](references/report.md#report-file)).
+`<checkout>/.worktrees/<task>.inputs/` at intake; for a standalone task run
+`mkdir -p <checkout>/.worktrees/<task>.inputs`. Workers write their report
+files there and nowhere else ([report file](references/report.md#report-file)).
 
 ## 4. Write the packet
 
-The packet is the worker's whole context: it has not seen this
-conversation. Give facts, not your conclusions. Quote frozen text (issue,
-PR body) in the packet; when it is long, write it to a file outside the repo
-and its worktree and give the absolute path and its `sha256sum`, so the run
-can be replayed from exactly what the worker saw.
+The packet is the worker's whole context: it has not seen this conversation.
+Give facts, not your conclusions. Quote frozen text (issue, PR body) in the
+packet; when it is long, write it to a file outside the repo and its worktree
+and give the absolute path and its `sha256sum`, so the run can be replayed
+from exactly what the worker saw.
 
 - **All roles**: the worktree path, relative and absolute (step 3); the
   role; the procedure path (or "none" for a scout); what is out of scope;
@@ -156,159 +138,133 @@ still exist: `sys_session_list(created_by_this_session=true)` and look for
 the title before trying again. Found: use it. Not found: retry under a new
 title. A send that was `queued` was accepted: never resend it.
 
-**Dev-environment warm-up.** When the worker will run in a worktree you
-created and its packet runs a command under the manifest's
-`dev_environment.command_prefix` (for example, the check), enter the dev
-environment once there yourself before the first send, with the shared
-hooks hashed immediately before and after, per
-[publishing](../issue-pipeline/references/publishing.md#warm-up-each-fresh-worktree);
-`issue-pipeline` does this for every worktree it creates and records each
-outcome in its task state. A hooks change
-from the warm-up is the prefix's accepted side effect: report it to the
-user as `changed (<paths>)`, do not revert it, and do not count it against
-the worker.
+**Dev-environment warm-up.** When the worker runs in a worktree you created
+and its packet runs a command under the manifest's
+`dev_environment.command_prefix`, enter the dev environment once there
+yourself before the first send, hashing the shared hooks before and after,
+per
+[publishing](../issue-pipeline/references/publishing.md#warm-up-each-fresh-worktree).
+`python3 "<kit>/scripts/pipeline.py" warm-up --worktree <worktree> --prefix
+"<command_prefix>"` does this and prints the outcome (pass `--repo --task`
+under `issue-pipeline` to record it in task state). A hooks change is the
+prefix's accepted side effect: report it as `changed (<paths>)`, do not
+revert it, and do not count it against the worker.
 
 **Base-checkout check.** Before the first send to a worker, and after any
-warm-up, record your workspace's HEAD,
-`git status --porcelain=v1 --untracked-files=all` (excluding paths under
-`.worktrees/`), and the shared hooks hash listing from
-the read-only recipe in
-[publishing](../issue-pipeline/references/publishing.md#dev-environment-hook-rewrites)
-run against the base checkout. After every worker turn, compare all three.
-Any change: report it to the user with the paths (for hooks, the changed
-hook paths), do not revert it yourself (you write no code), treat that
-worker turn as a failure, and record `changed (<paths>)` in the run record's
-`base-checkout` field; otherwise record `unchanged`.
+warm-up, snapshot your workspace's HEAD, status and shared hooks listing as
+[the report contract](references/report.md#base-checkout-check) describes.
+Compare all three after every worker turn. Any change: report it to the
+user with the paths, do not revert it yourself (you write no code), treat
+that worker turn as a failure, and record `changed (<paths>)` in the run
+record's `base-checkout` field; otherwise record `unchanged`.
 
 ### Wait for the turn
 
 This rule covers every worker turn: the packet, a correction, a
-continuation. A worker finishes by waking you with a sub-agent completion
-notice and putting its final message in the inbox: the completion notice
-and `sys_read_inbox` are the primary signal. Use `sys_timer_set` only as a
-fallback for a notice that does not arrive.
+continuation. Wait on the sub-agent completion notice and `sys_read_inbox`;
+they are the primary signal. Use `sys_timer_set` only as a fallback for a
+notice that does not arrive. **Do not poll:** do not call
+`sys_session_get_info` or `sys_session_get_history` after a send or on a
+turn unless a completion notice arrived or a timer fired, and never loop
+them to check progress. A notification or timer wakes you; otherwise end
+your turn and wait.
 
 A turn has ended only on one of:
 
 - A sub-agent completion notice followed by `sys_read_inbox` returning that
   worker's result.
-- At a timer check, `idle` status corroborated by
-  `sys_session_get_history`: the history's last item is an assistant
-  message, and it follows the most recent send (packet, correction or
-  continuation). An assistant message followed by a tool call or tool
-  result does not count.
-- `failed` status, or `idle` with an explicit error after the most recent
-  send that the worker did not carry on past: no assistant message and no
-  tool call by the worker comes after the error. Items that only report on
-  the error, such as its tool result or a harness notification, are not the
-  worker carrying on. A denied or refused tool call is an explicit error:
-  on opencode-native a policy denial ends the worker's turn with no final
-  message. An error before the most recent send belongs to an earlier turn
-  and does not count.
+- At a timer check, `idle` corroborated by `sys_session_get_history`: the
+  last item is an assistant message after the most recent send. An
+  assistant message followed by a tool call or result does not count.
+- `failed`, or `idle` with an explicit error after the most recent send
+  that the worker did not carry on past: no assistant message or tool call
+  by the worker comes after it. A tool result or notification reporting
+  the error is not carrying on. A denied or refused tool call is an
+  explicit error; on opencode-native a policy denial ends the turn with no
+  final message. An error before the most recent send belongs to an
+  earlier turn.
 - `idle` past the stall threshold: at two timer checks in a row the status
-  is `idle`, the history has no item newer than at the previous check, and
+  is `idle`, history has no item newer than at the previous check, and
   `last_activity_at` is more than 10 minutes old. Tell the user it has gone
-  quiet and what its history last shows, and treat the turn as ended so
-  step 6 can send its one continuation.
+  quiet and what history shows, and treat the turn as ended so step 6 can
+  send its one continuation.
 
-Any other `idle` (for example the send, or a tool call or a tool result
-with no error, as the history's last item) is not finished: reschedule as
-for `running`.
-
-A child's status alone is not a finished signal. The issue that added this
-rule saw an opencode-native child report `idle` with only its packet in
-history while it was still mid-turn; it is not known whether `claude-sdk`
-children do the same, so this rule applies to every harness.
+Any other `idle` (for example the send, or a tool call or result with no
+error, as the last history item) is not finished: reschedule as for
+`running`. A child's status alone is not a finished signal: an
+opencode-native child has reported `idle` with only its packet in history
+while still mid-turn, so corroborate status with history as below.
 
 1. After sending a turn, set one fallback timer for the first check at
    about 10 minutes: `sys_timer_set(seconds=600, note=<conversation_id>)`.
-   Timers of 2 minutes or more in a top-level session are saved on the
-   server when it supports that; shorter timers, and timers in sub-agents
-   or side chats, live only in runner memory. Check `durable` in the
-   result. When it is `false`, the timer is lost on a runner restart:
-   still rely on the completion notice and `sys_read_inbox`, and on the
-   user's next turn or any later wake-up, run the status-and-history check
-   from step 2 before assuming it is still running. Do not use a repeating
-   timer.
-2. When a completion notice arrives, call `sys_read_inbox`, then
-   `sys_timer_cancel`, run the base-checkout check for that turn, and go to
-   step 6. When the timer fires, drain `sys_read_inbox` first, then
-   `sys_session_get_info(session_id=…)`, and for `idle` also
-   `sys_session_get_history(conversation_id=…)`:
-   - Ended by the rule above (`idle` with an assistant message as the last
-     item after the latest send, `failed`, `idle` with an explicit error
-     such as a denied call after the latest send and no assistant message
-     or tool call by the worker after it, or `idle` past the stall
-     threshold): `sys_timer_cancel`, run the base-checkout check for that
-     turn, and go to step 6.
-   - Any other `idle`: not finished. Note the history's last item for the
-     next check and reschedule as for `running`.
+   Timers of 2 minutes or more at top level are saved on the server when
+   supported; shorter timers and timers in sub-agents or side chats live
+   only in runner memory. Check `durable`; when `false`, the timer is lost
+   on a runner restart: rely on the completion notice and inbox, and on
+   the next wake-up run step 2 before assuming it is still running. Do
+   not use a repeating timer.
+2. On a completion notice, call `sys_read_inbox`, `sys_timer_cancel`, run
+   the base-checkout check, and go to step 6. On a timer firing, drain
+   `sys_read_inbox` first, then `sys_session_get_info(session_id=…)`, and
+   for `idle` also `sys_session_get_history(conversation_id=…)`:
+   - Ended by the rule above: `sys_timer_cancel`, run the base-checkout
+     check, and go to step 6.
+   - Any other `idle`: not finished; note the last history item and
+     reschedule as for `running`.
    - `running` with pending requests (`pending_elicitations` or an
-     approval): tell the user what it is waiting for. Answer them only if
-     the packet already covers them; otherwise ask the user.
-   - `running`, no pending request, and recent last activity: say nothing
-     to the user, or at most one short line, and never repeat the same
-     status. Reschedule with twice the interval, capped at about 30
-     minutes (10, 20, 30, 30, … minutes).
-   - `running` but quiet past the stall threshold, 10 minutes since its
-     last activity: tell the user it has gone quiet and what it was last
-     doing.
+     approval): tell the user what it waits for; answer only if the packet
+     already covers it, otherwise ask the user.
+   - `running`, no pending request, recent activity: say nothing or one
+     short line, never repeat the same status; reschedule with twice the
+     interval, capped at about 30 minutes (10, 20, 30, 30, …).
+   - `running` but quiet past 10 minutes since last activity: tell the
+     user it has gone quiet and what it was last doing.
 3. Tell the user when the worker finishes, blocks, waits on an approval, or
    has gone quiet past the threshold.
 
 ## 6. Collect the report
 
-A worker turn's outcome is its report file, named by the short final message
-in the `sys_read_inbox` result
+A turn's outcome is its report file, named by the short final message in
+the `sys_read_inbox` result
 ([contract](references/report.md#short-final-message)): the verdict, the
 report path `<checkout>/.worktrees/<task>.inputs/<session>-report.md`, and a
-few summary lines. The full report body is in that file. Collect the short
-final message from `sys_read_inbox`; when the inbox text is truncated or
-missing, read it with `sys_session_get_history(conversation_id=…)`, raising
-`tail_items` and `content_max_chars` until the last assistant message is
-whole.
+few summary lines. The full body is in that file. Get the short message
+from `sys_read_inbox`; when it is truncated or missing, read it with
+`sys_session_get_history(conversation_id=…)`, raising `tail_items` and
+`content_max_chars` until the last assistant message is whole.
 
-- **Report file present and complete**: that is the outcome. Read the report
-  file only when its verdict is not `DONE`/`APPROVE`, or when you need a
-  finding's details for a fix packet. The report's `FACTORY-REPORT` block is
-  authoritative; a short final message whose verdict or path disagrees with
-  it is a malformed report. In `issue-pipeline`, record it with
-  `task_state.py run --from-report <path>` as step 7 and
-  [issue-pipeline step 3.4](../issue-pipeline/SKILL.md#3-implement) describe.
-- **Missing or incomplete report file** (the file is absent, or has no
-  complete `FACTORY-REPORT` block with all fields, or fails validation): a
-  missing report, handled by the continuation below.
-- **`verdict: BLOCKED` from a mistake in the packet** (the body's reason
-  names a wrong path, missing input, wrong base or wrong procedure): the
-  worker did its job. Fix the packet and send the correction to the
-  **same** child (`sys_session_send(session_id=<conversation_id>,
+- **Report present and complete**: that is the outcome. Read the report
+  file only when its verdict is not `DONE`/`APPROVE`, or you need a
+  finding's details for a fix packet. The `FACTORY-REPORT` block is
+  authoritative; a final message disagreeing with it is a malformed report.
+  In `issue-pipeline`, record it with `task_state.py record-turn` as step 7
+  and [issue-pipeline step 3.4](../issue-pipeline/SKILL.md#3-implement).
+- **Missing or incomplete report file** (absent, or incomplete/invalid
+  `FACTORY-REPORT`): a missing report, handled below.
+- **`verdict: BLOCKED` from a packet mistake** (wrong path, missing input,
+  wrong base or procedure): the worker did its job; fix the packet and send
+  the correction to the **same** child (`sys_session_send(...,
   args={input: <correction>, purpose: <same purpose>})`) so it keeps its
-  context; do not start a new session. The correction must say that the new
-  report file replaces the earlier one, give the same report path, and end
-  with the short final message. Wait as in
-  [Wait for the turn](#wait-for-the-turn).
-  Record each correction in `corrections` ([run record
-  format](references/report.md#run-record)). Send at most two corrections
-  per worker session; if a second correction still leaves a packet error,
-  stop and report to the user.
-- **Missing or incomplete**: send this continuation only after a turn has
-  actually ended by [Wait for the turn](#wait-for-the-turn); any other
-  `idle` is still running and is waited on, not continued. Continue the
-  **same** child once (`sys_session_send(session_id=<conversation_id>,
-  args={input: <continuation>, purpose: <same purpose>})`, then wait as in
-  [Wait for the turn](#wait-for-the-turn)), asking it to write its full
-  report and `FACTORY-REPORT` to the packet's report file path and end its
-  turn with the short final message. A missing report file is handled the
-  same way: one continuation. On opencode-native a policy denial ends the
-  worker's turn with no final message; this continuation is what recovers
-  it. Quote the denied call from the history in your report.
+  context; do not start a new session. The correction says the new report
+  file replaces the earlier one, gives the same report path, and ends with
+  the short final message. Wait per [Wait for the turn](#wait-for-the-turn).
+  Record each correction in `corrections`
+  ([run record format](references/report.md#run-record)); at most two per
+  session, then stop and report to the user.
+- **Missing or incomplete**: continue the **same** child once, only after a
+  turn actually ended by [Wait for the turn](#wait-for-the-turn) (not on an
+  unfinished `idle`), asking it to write its full report and
+  `FACTORY-REPORT` to the packet path and end with the short final message;
+  wait again. On opencode-native a policy denial ends the turn with no
+  final message; this continuation recovers it, and you quote the denied
+  call in your report.
 - **Still missing**: the task failed; say so. Never treat a failed or
   silent worker as "no findings".
 
-Budget (`403 BUDGET_EXCEEDED`), authentication (401/403 about auth,
-`needs-auth` harness) and gateway errors are failures of that agent, not
-verdicts. Report the error. For a review, offer the other critic row only
-if its vendor still differs from the implementer.
+Budget (`403 BUDGET_EXCEEDED`), auth (401/403 about auth, `needs-auth`)
+and gateway errors are failures of that agent, not verdicts: report the
+error. For a review, offer the other critic row only if its vendor still
+differs from the implementer.
 
 ## 7. Record what it ran on
 
