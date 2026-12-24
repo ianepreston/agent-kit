@@ -27,14 +27,18 @@ You judge a change. You never make one.
 
 ## Rules
 
-- **Never write.** Do not edit, create, delete or move any file, and do not
-  run commands that change the worktree, the index, refs, the base checkout,
-  or anything outside it (no redirection into files, no
-  `git commit/checkout/reset/stash`, no formatters with write flags, no
-  package installs). File-writing tools are denied by policy, and on some
-  harnesses a denied call ends your turn and loses your report; shell writes
-  are not denied, so this rule is yours to keep. If a fix is needed,
-  describe it in the report.
+- **Write only the report file.** Do not edit, create, delete or move any
+  file, and do not run commands that change the worktree, the index, refs,
+  the base checkout, or anything outside it (no other redirection into
+  files, no `git commit/checkout/reset/stash`, no formatters with write
+  flags, no package installs), with one exception: the report file path your
+  packet gives under `.worktrees/<task>.inputs/<session>-report.md`. Write
+  that one file once, at the end of the turn, with a shell quoted heredoc
+  (`cat > <path> <<'EOF'`), and nothing else. File-writing tools are denied
+  by `read_only_os`, and on some harnesses a denied call ends your turn and
+  loses your report; `read_only_os` does not cover shell redirection, so this
+  one-path write limit is enforced by this prompt, not by the policy. If a
+  fix is needed, describe it in the report.
 - **Never publish or delegate.** No push, no PR or issue comments, no merges,
   no new agent sessions.
 - **Evidence.** Every finding cites `path:line` at the head SHA and says what
@@ -44,8 +48,9 @@ You judge a change. You never make one.
 
 ## Report
 
-End your turn with the procedure's complete report followed by this block,
-every field filled:
+Write the procedure's complete report body, followed by this block as its
+last lines, every field filled, to the report file your packet names
+(`.worktrees/<task>.inputs/<session>-report.md`) with a shell quoted heredoc:
 
 ```
 FACTORY-REPORT
@@ -58,6 +63,19 @@ still-running: none
 END-FACTORY-REPORT
 ```
 
+Then end your turn with only this short final message:
+
+```
+verdict: <APPROVE|REQUEST_CHANGES|BLOCKED>
+report: <report path>
+summary:
+- <one line>
+- <one line>
+```
+
+`report` is the exact path the packet gave; put one to three one-line
+bullets under `summary`: what was reviewed, the findings in brief, and the
+verdict reason. The report file's `FACTORY-REPORT` block is authoritative.
 `verdict` is `APPROVE` or `REQUEST_CHANGES` from the procedure, or
 `BLOCKED` if you stop at a blocker in Before reviewing or the review did
 not run or finish; put the reason in the report body above the block, not

@@ -86,10 +86,13 @@ Copies the frozen `issue.md` to `<dir>/issue.md` for workers, after
 checking it still matches its recorded sha256, records the copy's path, and
 prints `{"file": ..., "sha256": ...}`. Workers run in the target checkout,
 and an opencode-native worker's directory gate can refuse a path outside it,
-so the worker copy lives inside the checkout but outside every tracked tree
-(`.worktrees/` is git-ignored in target repos). The task state's `issue.md`
-stays the canonical copy. Running it again with the same content is a
-no-op; a copy that differs is refused.
+so the worker copy lives inside the checkout but outside every tracked tree (`.worktrees/` is git-ignored in
+target repos). Worker report files live in the same directory as
+`.worktrees/<task>.inputs/<session>-report.md`
+([report contract](../../delegate/references/report.md#report-file)); `inputs`
+creates the directory and leaves report files alone. The task state's
+`issue.md` stays the canonical copy. Running `inputs` again with the same
+content is a no-op; a copy that differs is refused.
 
 ### `procedure`
 
@@ -122,7 +125,10 @@ one that differs fails. Or record `--deferred <reason>` for a
 `checks: <command> => deferred: <reason>` line (a check not run; it is not a
 pass and cannot take `--expect`). Record every check a worker reports in its
 `FACTORY-REPORT` and every check the conductor runs (for example
-`git diff --check` at publish). A timeout (124) is a failed check unless 124
+`git diff --check` at publish). `run --from-report <path> --import-checks`
+imports the report's `checks:` lines as check records for that session
+without retyping, per [run](#run); use `check --session` for a check not
+coming from a report. A timeout (124) is a failed check unless 124
 is its expected status; record it. Give each implement turn's checks `--head
 <snapshot of that turn>`: `missing` counts failed implement checks once per
 distinct `--head` when it looks for a `second-fix-cycle` (checks without
@@ -177,21 +183,56 @@ dispatched; this is how `missing` knows every session the task had.
 
 ```sh
 task_state.py run --repo <owner>/<repo> --task <task> \
-  --verdict <FACTORY-REPORT verdict> --input - <<'EOF'
+  --from-report <report-path> --import-checks [--head <snapshot>] \
+  --input - <<'EOF'
 AGENT-KIT-RUN
 ...
 END-AGENT-KIT-RUN
 EOF
 ```
 
-(`--field KEY=VALUE`, repeated for every field, is the alternative.)
-The session (the conversation id, the first word of `session:`) must have a
-`dispatch` record, the record's `agent:` name must match the dispatched
-agent, and the phase comes from the dispatch. `--verdict` is the `verdict:`
-of the session's latest `FACTORY-REPORT`, checked against
+(`--field KEY=VALUE`, repeated for every field, is the alternative to
+`--input`.) The worker's report file holds its report body and
+`FACTORY-REPORT` block; the `AGENT-KIT-RUN` block is conductor-built from the
+session, packet and base-checkout check
+([run record](../../delegate/references/report.md#run-record)). The session
+(the conversation id, the first word of `session:`) must have a `dispatch`
+record, the record's `agent:` name must match the dispatched agent, and the
+phase comes from the dispatch.
+
+With `--from-report <path>` the command reads the worker's report file,
+parses the last `FACTORY-REPORT` block ([report
+contract](../../delegate/references/report.md#factory-report)) and validates
+it: every required field (`role`, `head`, `pr`, at least one `checks:` line,
+`verdict`, `still-running`), its `END-FACTORY-REPORT` line with no content
+after it, no unknown or duplicate fields, valid `checks:` line syntax, a role
+matching the session's phase, a `head` that is a commit SHA or `none` (a
+review report names a SHA), and a verdict valid for the role. It takes the
+verdict from the report, so `--verdict` is not retyped; with both,
+`--verdict` must agree with the report. When the report's `head` names a
+SHA, it must equal the `head` in the run record's `repo:` line
+(case-insensitive). A report `head: none` is not compared: an implementer
+handing off uncommitted edits reports `none` while the run record's `repo:`
+head is the conductor's snapshot. A review report always names a SHA, so it
+is always compared. The command refuses a malformed or incomplete report, or
+a disagreement, with a clear error and exit 2, appending nothing. A missing report file or a malformed
+report is treated as a missing report per `delegate` step 6.
+
+`--import-checks` (which requires `--from-report`) appends one `check` event
+per report `checks:` line for the same session: `checks: none` appends none,
+`<command> => exit <n>` records exit `<n>` with expected 0,
+`(expected <m>)` records expected `<m>`, and `<command> => deferred:
+<reason>` records a deferred check (`passed: false`). `--head <snapshot>`
+with `--import-checks` sets the head on every imported check (needed for
+implement turns, as in [check](#check)). Pass `--import-checks` only on the
+first `run` for each new report: recording the same report again with it
+appends its checks a second time.
+
+Without `--from-report`, `--verdict` is required and is checked against
 [the report contract](../../delegate/references/report.md#factory-report):
 `APPROVE`, `REQUEST_CHANGES` or `BLOCKED` for a review session; `DONE` or
-`BLOCKED` for an implement or validate session.
+`BLOCKED` for an implement or validate session. Use it when a session ends
+with no report file, with `--verdict BLOCKED`.
 
 Parses the last `AGENT-KIT-RUN` block (fields from
 [the run record](../../delegate/references/report.md#run-record)) and
@@ -210,7 +251,9 @@ record. Every field is required: `task`, `session`, `agent`,
 must have the form `<harness> <model> effort <effort>`; those values come
 from the session's own info (`sys_session_get_info`), not from the tier
 file. `escalations` must be `none` or `<from> -> <to>: <trigger>; ...`; the
-escalated-to session's record lists the escalation that started it.
+escalated-to session's record lists the escalation that started it. Every
+dispatched session still needs its run record, and `missing` reports any
+without one.
 
 ### `escalation`
 

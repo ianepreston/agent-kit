@@ -87,6 +87,30 @@ END-AGENT-KIT-RUN
 ```""" % (BASE, BASE)
 
 
+def factory_report(
+    role="implement",
+    head="none",
+    pr="none",
+    checks=("checks: none",),
+    verdict="DONE",
+    still_running="none",
+):
+    checks = [checks] if isinstance(checks, str) else list(checks)
+    return "\n".join(
+        [
+            "Report body.",
+            "FACTORY-REPORT",
+            f"role: {role}",
+            f"head: {head}",
+            f"pr: {pr}",
+            *checks,
+            f"verdict: {verdict}",
+            f"still-running: {still_running}",
+            "END-FACTORY-REPORT",
+        ]
+    ) + "\n"
+
+
 class TaskStateTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -831,6 +855,22 @@ class TaskStateTests(unittest.TestCase):
         self.finish()
         self.assert_complete()
 
+    def record_from_report(
+        self, session, agent, report, verdict=None, extra_args=(), expect=0, **block
+    ):
+        if isinstance(report, Path):
+            path = report
+        else:
+            path = Path(self.temp.name) / f"{session}-report.md"
+            path.write_text(report, encoding="utf-8")
+        args = ["run", "--from-report", str(path), "--input", "-"]
+        if verdict is not None:
+            args += ["--verdict", verdict]
+        args += list(extra_args)
+        return self.run_cli(
+            *args, stdin=self.block(session, agent, **block), expect=expect
+        )
+
     def second_fix_cycle_task(self, before):
         self.prelude()
         self.session("implement", "conv_1", "builder", "DONE")
@@ -1572,6 +1612,398 @@ class TaskStateTests(unittest.TestCase):
         self.assertEqual(shown["inputs"]["sha256"], shown["issue"]["sha256"])
         copy.write_text("tampered")
         self.run_cli("inputs", "--dir", str(inputs), expect=2)
+
+    # -- report files ---------------------------------------------------------
+
+    def test_run_from_report_takes_verdict_and_imports_checks(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        report = factory_report(
+            head="none",
+            checks=[
+                "checks: scripts/check => exit 0",
+                "checks: git diff --quiet => exit 1 (expected 1)",
+                "checks: make deploy => deferred: no host",
+            ],
+            verdict="DONE",
+        )
+        self.record_from_report(
+            "conv_1",
+            "builder",
+            report,
+            extra_args=["--import-checks", "--head", SNAP],
+            head=SNAP,
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(len(shown["runs"]), 1)
+        self.assertEqual(shown["runs"][0]["verdict"], "DONE")
+        checks = shown["checks"]
+        self.assertEqual(
+            [
+                (
+                    check["command"],
+                    check.get("exit"),
+                    check.get("expected"),
+                    check.get("deferred"),
+                    check["passed"],
+                    check["session"],
+                    check["agent"],
+                    check["phase"],
+                    check.get("head"),
+                )
+                for check in checks
+            ],
+            [
+                (
+                    "scripts/check",
+                    0,
+                    0,
+                    None,
+                    True,
+                    "conv_1",
+                    "builder",
+                    "implement",
+                    SNAP,
+                ),
+                (
+                    "git diff --quiet",
+                    1,
+                    1,
+                    None,
+                    True,
+                    "conv_1",
+                    "builder",
+                    "implement",
+                    SNAP,
+                ),
+                (
+                    "make deploy",
+                    None,
+                    None,
+                    "no host",
+                    False,
+                    "conv_1",
+                    "builder",
+                    "implement",
+                    SNAP,
+                ),
+            ],
+        )
+
+    def test_run_from_report_record_without_checks_imports_nothing(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        self.record_from_report(
+            "conv_1",
+            "builder",
+            factory_report(),
+            extra_args=["--import-checks"],
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(len(shown["runs"]), 1)
+        self.assertEqual(shown["checks"], [])
+
+    def test_run_from_report_verdict_option_must_agree(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        report = factory_report(verdict="DONE")
+        process = self.record_from_report(
+            "conv_1", "builder", report, verdict="BLOCKED", expect=2
+        )
+        self.assertIn("does not match the report's verdict", process.stderr)
+        self.record_from_report("conv_1", "builder", report, verdict="DONE")
+        self.record_from_report(
+            "conv_1",
+            "builder",
+            factory_report(verdict="BLOCKED"),
+            verdict="BLOCKED",
+            head="none",
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"][0]["verdict"], "BLOCKED")
+
+    def test_run_from_report_rejects_malformed_and_missing_fields(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        base = factory_report()
+        cases = [
+            ("no block", "Report body only\n", "no FACTORY-REPORT block"),
+            (
+                "missing end",
+                base.replace("END-FACTORY-REPORT\n", ""),
+                "no END-FACTORY-REPORT",
+            ),
+            (
+                "content after end",
+                base + "trailing text\n",
+                "must be the last lines",
+            ),
+            (
+                "missing role",
+                base.replace("role: implement\n", ""),
+                "missing report field(s): role",
+            ),
+            (
+                "missing head",
+                base.replace("head: none\n", ""),
+                "missing report field(s): head",
+            ),
+            (
+                "missing pr",
+                base.replace("pr: none\n", ""),
+                "missing report field(s): pr",
+            ),
+            (
+                "missing checks",
+                base.replace("checks: none\n", ""),
+                "missing report field(s): checks",
+            ),
+            (
+                "missing verdict",
+                base.replace("verdict: DONE\n", ""),
+                "missing report field(s): verdict",
+            ),
+            (
+                "missing still-running",
+                base.replace("still-running: none\n", ""),
+                "missing report field(s): still-running",
+            ),
+            (
+                "unknown field",
+                base.replace("END-FACTORY-REPORT", "extra: value\nEND-FACTORY-REPORT"),
+                "unknown report field 'extra'",
+            ),
+            (
+                "duplicate field",
+                base.replace("END-FACTORY-REPORT", "verdict: DONE\nEND-FACTORY-REPORT"),
+                "duplicate report field 'verdict'",
+            ),
+            (
+                "malformed line",
+                base.replace("END-FACTORY-REPORT", "not a field\nEND-FACTORY-REPORT"),
+                "not a `key: value` report line",
+            ),
+            (
+                "missing arrow",
+                base.replace("checks: none", "checks: scripts/check exit 0"),
+                "malformed report `checks:` line",
+            ),
+            (
+                "bad exit",
+                base.replace("checks: none", "checks: scripts/check => exit nope"),
+                "malformed report `checks:` result",
+            ),
+            (
+                "empty command",
+                base.replace("checks: none", "checks: => exit 0"),
+                "malformed report `checks:` line",
+            ),
+            (
+                "none with command",
+                base.replace(
+                    "checks: none", "checks: none\nchecks: scripts/check => exit 0"
+                ),
+                "`checks: none` must be the only checks line",
+            ),
+            (
+                "empty deferral",
+                base.replace("checks: none", "checks: make deploy => deferred:"),
+                "empty deferral reason",
+            ),
+            (
+                "bad verdict for role",
+                base.replace("verdict: DONE", "verdict: APPROVE"),
+                "not valid for a implement report",
+            ),
+            (
+                "unknown role",
+                base.replace("role: implement", "role: deployer"),
+                "unknown report role 'deployer'",
+            ),
+            (
+                "bad head",
+                base.replace("head: none", "head: abc"),
+                "report `head` must be a commit SHA or none",
+            ),
+            (
+                "review head none",
+                factory_report(
+                    role="review", head="none", verdict="APPROVE"
+                ),
+                "review report's `head` must be the reviewed commit SHA",
+            ),
+            (
+                "pr with spaces",
+                base.replace("pr: none", "pr: https://example.invalid/pr 1"),
+                "report `pr` must be one URL or none",
+            ),
+        ]
+        for label, text, fragment in cases:
+            with self.subTest(label=label):
+                process = self.record_from_report(
+                    "conv_1",
+                    "builder",
+                    text,
+                    extra_args=["--import-checks"],
+                    expect=2,
+                )
+                self.assertIn(fragment, process.stderr)
+        missing = Path(self.temp.name) / "missing-report.md"
+        process = self.record_from_report("conv_1", "builder", missing, expect=2)
+        self.assertIn("report file not found", process.stderr)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"], [])
+        self.assertEqual(shown["checks"], [])
+
+    def test_run_from_report_cross_checks_role_head_and_phase(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        self.dispatch("conv_2", "critic", "review")
+        role_process = self.record_from_report(
+            "conv_1",
+            "builder",
+            factory_report(role="review", head=S1, verdict="APPROVE"),
+            head=S1,
+            expect=2,
+        )
+        self.assertIn(
+            "report role 'review' does not match the dispatched implement",
+            role_process.stderr,
+        )
+        head_process = self.record_from_report(
+            "conv_1",
+            "builder",
+            factory_report(head=S1),
+            head="none",
+            expect=2,
+        )
+        self.assertIn(
+            "report head '%s' does not match the run record's" % S1,
+            head_process.stderr,
+        )
+        sha_process = self.record_from_report(
+            "conv_1",
+            "builder",
+            factory_report(head=S1),
+            head=SNAP,
+            expect=2,
+        )
+        self.assertIn(
+            "report head '%s' does not match the run record's `repo:` head '%s'"
+            % (S1, SNAP),
+            sha_process.stderr,
+        )
+        review_process = self.record_from_report(
+            "conv_2",
+            "critic",
+            factory_report(role="review", head=S1, verdict="APPROVE"),
+            head=SNAP,
+            expect=2,
+        )
+        self.assertIn(
+            "report head '%s' does not match the run record's" % S1,
+            review_process.stderr,
+        )
+        review_none_process = self.record_from_report(
+            "conv_2",
+            "critic",
+            factory_report(role="review", head=SNAP, verdict="APPROVE"),
+            head="none",
+            expect=2,
+        )
+        self.assertIn(
+            "report head '%s' does not match the run record's" % SNAP,
+            review_none_process.stderr,
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"], [])
+        self.record_from_report(
+            "conv_1", "builder", factory_report(head=S1), head=S1
+        )
+        self.record_from_report(
+            "conv_2",
+            "critic",
+            factory_report(
+                role="review", head=SNAP, verdict="APPROVE"
+            ),
+            head=SNAP,
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(
+            [(run["phase"], run["verdict"]) for run in shown["runs"]],
+            [("implement", "DONE"), ("review", "APPROVE")],
+        )
+
+    def test_run_from_report_implement_head_none_accepts_snapshot_run_head(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        self.record_from_report(
+            "conv_1",
+            "builder",
+            factory_report(
+                head="none", checks="checks: scripts/check => exit 0"
+            ),
+            extra_args=["--import-checks", "--head", SNAP],
+            head=SNAP,
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(
+            [(run["phase"], run["verdict"]) for run in shown["runs"]],
+            [("implement", "DONE")],
+        )
+        self.assertEqual(
+            [(check["command"], check["passed"], check["head"]) for check in shown["checks"]],
+            [("scripts/check", True, SNAP)],
+        )
+
+    def test_run_from_report_flag_requirements(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        block = self.block("conv_1", "builder")
+        process = self.run_cli(
+            "run", "--verdict", "DONE", "--import-checks", "--input", "-",
+            stdin=block, expect=2,
+        )
+        self.assertIn("--import-checks requires --from-report", process.stderr)
+        report = Path(self.temp.name) / "conv_1-report.md"
+        report.write_text(factory_report(), encoding="utf-8")
+        process = self.run_cli(
+            "run", "--from-report", str(report), "--input", "-", "--head", S1,
+            stdin=block, expect=2,
+        )
+        self.assertIn("--head goes with --import-checks and --from-report", process.stderr)
+        process = self.run_cli("run", "--input", "-", stdin=block, expect=2)
+        self.assertIn("--verdict is required unless --from-report", process.stderr)
+        process = self.run_cli(
+            "run", "--from-report", str(report), "--import-checks", "--head", "bad",
+            "--input", "-", stdin=block, expect=2,
+        )
+        self.assertIn("--head is not a valid commit", process.stderr)
+        self.run_cli(
+            "run", "--from-report", str(report), "--import-checks", "--head", "",
+            "--input", "-", stdin=block, expect=2,
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"], [])
+        self.assertEqual(shown["checks"], [])
+
+    def test_missing_still_requires_a_run_record_for_every_session(self):
+        self.prelude()
+        self.dispatch("conv_1", "builder", "implement")
+        self.record_from_report(
+            "conv_1",
+            "builder",
+            factory_report(),
+            extra_args=["--import-checks"],
+        )
+        self.dispatch("conv_2", "critic", "review")
+        joined = self.missing_text()
+        self.assertIn(
+            "run record for dispatched review session conv_2 (critic)", joined
+        )
+        self.assertNotIn(
+            "run record for dispatched implement session conv_1", joined
+        )
 
     # -- shared git hooks outcomes ---------------------------------------------
 

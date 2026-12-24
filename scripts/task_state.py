@@ -55,6 +55,16 @@ VERDICTS = {
     "review": ("APPROVE", "REQUEST_CHANGES", "BLOCKED"),
     "validate": ("DONE", "BLOCKED"),
 }
+REPORT_VERDICTS = {**VERDICTS, "explore": ("DONE", "BLOCKED")}
+REPORT_PHASE_ROLES = {
+    "implement": "implement",
+    "review": "review",
+    "validate": "validate",
+}
+REPORT_FIELDS = ("role", "head", "pr", "verdict", "still-running")
+CHECK_RESULT_RE = re.compile(
+    r"^exit\s+(\d+)(?:\s+\(expected\s+(\d+)\))?$"
+)
 SESSION_RE = re.compile(r"^\S+$")
 REPO_HEAD_RE = re.compile(r"\bhead (\S+)\s*$")
 ESCALATION_ENTRY_RE = re.compile(r"^(\S+)\s*->\s*(\S+)\s*:\s*(\S+)$")
@@ -401,6 +411,150 @@ def parse_run_fields(items):
         fields[key] = value
     validate_run_fields(fields)
     return fields
+
+
+def parse_report_check(value):
+    """Parse one FACTORY-REPORT `checks:` value into a check record.
+
+    Returns None for `none`.
+    """
+    value = value.strip()
+    if value == "none":
+        return None
+    match = re.fullmatch(r"(.+)\s+=>\s+(.+)", value)
+    if not match:
+        raise StateError(
+            "malformed report `checks:` line: expected `<command> => exit <n> "
+            "[ (expected <m>) ]`, `<command> => deferred: <reason>` or `none`, "
+            f"got {value!r}"
+        )
+    command, result = match.group(1).strip(), match.group(2).strip()
+    if not command:
+        raise StateError("report `checks:` line has an empty command")
+    if result.startswith("deferred:"):
+        reason = result[len("deferred:") :].strip()
+        if not reason:
+            raise StateError(
+                f"report `checks:` line for {command!r} has an empty deferral reason"
+            )
+        return {"command": command, "deferred": reason}
+    result_match = CHECK_RESULT_RE.fullmatch(result)
+    if not result_match:
+        raise StateError(
+            f"malformed report `checks:` result for {command!r}: {result!r}"
+        )
+    check = {
+        "command": command,
+        "exit": int(result_match.group(1)),
+        "expected": int(result_match.group(2)) if result_match.group(2) else 0,
+    }
+    return check
+
+
+def validate_report(report):
+    role = report["role"]
+    if role not in REPORT_VERDICTS:
+        raise StateError(f"unknown report role {role!r}")
+    head = report["head"]
+    if head != "none" and not SHA_RE.fullmatch(head):
+        raise StateError(f"report `head` must be a commit SHA or none, got {head!r}")
+    if role == "review" and head == "none":
+        raise StateError("a review report's `head` must be the reviewed commit SHA")
+    if report["pr"] != "none" and any(ch.isspace() for ch in report["pr"]):
+        raise StateError(f"report `pr` must be one URL or none, got {report['pr']!r}")
+    if report["verdict"] not in REPORT_VERDICTS[role]:
+        raise StateError(
+            f"report verdict {report['verdict']!r} is not valid for a {role} "
+            "report (expected " + ", ".join(REPORT_VERDICTS[role]) + ")"
+        )
+
+
+def parse_report_text(text):
+    """Parse the last FACTORY-REPORT block in a worker's report file."""
+    lines = [line.strip() for line in text.splitlines()]
+    starts = [index for index, line in enumerate(lines) if line == "FACTORY-REPORT"]
+    if not starts:
+        raise StateError("no FACTORY-REPORT block in report")
+    start = starts[-1]
+    try:
+        end = lines.index("END-FACTORY-REPORT", start + 1)
+    except ValueError:
+        raise StateError("FACTORY-REPORT block has no END-FACTORY-REPORT line")
+    trailing = [
+        line
+        for line in lines[end + 1 :]
+        if line and not FENCE_RE.fullmatch(line)
+    ]
+    if trailing:
+        raise StateError(
+            "FACTORY-REPORT block must be the last lines of the report; found "
+            f"content after END-FACTORY-REPORT: {trailing[0]!r}"
+        )
+    fields = {}
+    raw_checks = []
+    saw_checks = False
+    for line in lines[start + 1 : end]:
+        if not line or FENCE_RE.fullmatch(line):
+            continue
+        if ":" not in line:
+            raise StateError(f"not a `key: value` report line: {line!r}")
+        key, value = line.split(":", 1)
+        key, value = key.strip(), value.strip()
+        if key == "checks":
+            saw_checks = True
+            raw_checks.append(value)
+            continue
+        if key not in REPORT_FIELDS:
+            raise StateError(f"unknown report field {key!r}")
+        if key in fields:
+            raise StateError(f"duplicate report field {key!r}")
+        if not value:
+            raise StateError(f"empty report field {key!r}")
+        fields[key] = value
+    missing = [key for key in REPORT_FIELDS if key not in fields]
+    if not saw_checks:
+        missing.append("checks")
+    if missing:
+        raise StateError("missing report field(s): " + ", ".join(missing))
+    parsed_checks = []
+    for value in raw_checks:
+        check = parse_report_check(value)
+        if check is None:
+            if len(raw_checks) > 1:
+                raise StateError(
+                    "`checks: none` must be the only checks line in a report"
+                )
+            continue
+        parsed_checks.append(check)
+    report = dict(fields)
+    report["checks"] = parsed_checks
+    validate_report(report)
+    return report
+
+
+def check_report_matches_run(report, fields, phase):
+    expected_role = REPORT_PHASE_ROLES[phase]
+    if report["role"] != expected_role:
+        raise StateError(
+            f"report role {report['role']!r} does not match the dispatched "
+            f"{phase} session (expected {expected_role!r})"
+        )
+    match = REPO_HEAD_RE.search(fields.get("repo") or "")
+    if not match:
+        raise StateError(
+            "run record `repo` has no `head <sha|none>` to cross-check "
+            "the report"
+        )
+    run_head = match.group(1)
+    # An implement report with uncommitted edits says `head: none` while the
+    # run record names the conductor's snapshot SHA, so only a named report
+    # head is compared. validate_report already requires a review report to
+    # name its SHA.
+    if report["head"] != "none" and run_head.lower() != report["head"].lower():
+        raise StateError(
+            f"report head {report['head']!r} does not match the run record's "
+            f"`repo:` head {run_head!r}"
+        )
 
 
 def usage_tokens(obj, label):
@@ -1351,6 +1505,10 @@ def cmd_run(args):
     events = read_events(directory)
     if bool(args.input) == bool(args.field):
         raise StateError("give exactly one of --input or --field")
+    if args.import_checks and not args.from_report:
+        raise StateError("--import-checks requires --from-report")
+    if args.head is not None and not args.import_checks:
+        raise StateError("--head goes with --import-checks and --from-report")
     if args.input:
         if args.input == "-":
             text = sys.stdin.read()
@@ -1364,6 +1522,26 @@ def cmd_run(args):
             "run record `escalations` must be `none` or "
             "`<from> -> <to>: <trigger>; ...`"
         )
+    report = None
+    if args.from_report:
+        report_path = Path(args.from_report)
+        if not report_path.is_file():
+            raise StateError(f"report file not found: {args.from_report}")
+        try:
+            report_text = report_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            raise StateError(f"report file is not valid UTF-8: {error}")
+        report = parse_report_text(report_text)
+        if args.verdict is not None and args.verdict != report["verdict"]:
+            raise StateError(
+                f"--verdict {args.verdict!r} does not match the report's "
+                f"verdict {report['verdict']!r}"
+            )
+        verdict = report["verdict"]
+    else:
+        if args.verdict is None:
+            raise StateError("--verdict is required unless --from-report is given")
+        verdict = args.verdict
     session = session_id(fields["session"])
     dispatch = dispatch_for_session(events, session)
     if dispatch is None:
@@ -1377,20 +1555,45 @@ def cmd_run(args):
             f"the dispatched agent {dispatch['agent']!r}"
         )
     allowed = VERDICTS[dispatch["phase"]]
-    if args.verdict not in allowed:
+    if report is not None:
+        check_report_matches_run(report, fields, dispatch["phase"])
+    if verdict not in allowed:
         raise StateError(
             f"--verdict for a {dispatch['phase']} session must be one of "
             + ", ".join(allowed)
         )
+    head = check_sha(args.head, "--head", full=False) if args.head is not None else None
+    check_events = []
+    if args.import_checks:
+        for check in report["checks"]:
+            event = {
+                "event": "check",
+                "command": check["command"],
+                "session": dispatch["session"],
+                "agent": dispatch["agent"],
+                "phase": dispatch["phase"],
+            }
+            if "deferred" in check:
+                event["deferred"] = check["deferred"]
+                event["passed"] = False
+            else:
+                event["exit"] = check["exit"]
+                event["expected"] = check["expected"]
+                event["passed"] = check["exit"] == check["expected"]
+            if head:
+                event["head"] = head
+            check_events.append(event)
     append_event(
         directory,
         {
             "event": "run",
             "phase": dispatch["phase"],
-            "verdict": args.verdict,
+            "verdict": verdict,
             "fields": fields,
         },
     )
+    for event in check_events:
+        append_event(directory, event)
     return 0
 
 
@@ -1668,8 +1871,23 @@ def build_parser():
     p.add_argument("--field", action="append", default=[], help="KEY=VALUE run field")
     p.add_argument(
         "--verdict",
-        required=True,
-        help="the verdict of the session's latest FACTORY-REPORT",
+        help="the verdict of the session's latest FACTORY-REPORT "
+        "(taken from --from-report when given; if both, they must agree)",
+    )
+    p.add_argument(
+        "--from-report",
+        metavar="PATH",
+        help="worker's report file; validate its FACTORY-REPORT and take its verdict",
+    )
+    p.add_argument(
+        "--import-checks",
+        action="store_true",
+        help="append the report's checks: lines as check records for the session "
+        "(--from-report)",
+    )
+    p.add_argument(
+        "--head",
+        help="snapshot head SHA for checks imported with --import-checks",
     )
     p.set_defaults(handler=cmd_run)
 

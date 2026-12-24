@@ -34,9 +34,12 @@ inside each issue's `issue-pipeline` run, one issue at a time. Do not add
 parallel pairing or slot mechanics.
 
 **Reports.** Every worker report uses agent-kit's existing report contract
-([report contract](../delegate/references/report.md)) unchanged, and the
-batch handoff reports per `delegate` and `issue-pipeline`; factory reuses the
-contract and adds no parser or extra `FACTORY-REPORT` fields.
+([report contract](../delegate/references/report.md)) as is: the full
+report and `FACTORY-REPORT` block go in the task's report file
+`.worktrees/<task>.inputs/<session>-report.md`, and the turn ends with the
+short final message; batch handoff reports per `delegate` and
+`issue-pipeline`. Factory reuses the contract and adds no parser or extra
+`FACTORY-REPORT` fields.
 
 **Publication.** Publish each issue through `issue-pipeline`'s publish step as
 it stands ([publication](../issue-pipeline/references/publishing.md)); factory

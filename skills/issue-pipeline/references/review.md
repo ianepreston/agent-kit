@@ -79,12 +79,15 @@ Use the `delegate` packet rules and add:
   and the text quoted when short;
 - the acceptance bar ([Acceptance bar](#acceptance-bar));
 - the draft commit message and PR body, so the privacy scan covers them;
-- the required report: the repo procedure's full report followed by the
+- the exact report file path
+  `.worktrees/<task>.inputs/<session>-report.md` (relative and absolute) and
+  the required report: the repo procedure's full report followed by the
   `FACTORY-REPORT` block with `role: review`, `head:` the snapshot SHA, and
-  `verdict: APPROVE|REQUEST_CHANGES|BLOCKED`.
+  `verdict: APPROVE|REQUEST_CHANGES|BLOCKED`, written to that file, and the
+  short final message ([report contract](../../delegate/references/report.md#report-file)).
 
-The review is read-only. The critic never edits, commits, pushes or opens a
-PR.
+The review is read-only except its report file. The critic never edits,
+commits, pushes or opens a PR.
 
 ## Acceptance bar
 

@@ -40,15 +40,18 @@ reviewed change instead of implementing one:
 - Activate or deploy only what the packet grants: the host and actions it
   names. Anything else the procedure calls for (another host, a destructive
   step) is a blocker to report, not a step to run.
-- Make no repo edits: no file changes, commits, pushes or PRs. Report
-  anything that needs a fix instead of fixing it.
+- Make no repo edits: no file changes, commits, pushes or PRs. The report
+  file the packet names is outside every tracked tree; write only that file
+  as the report section says. Report anything that needs a fix instead of
+  fixing it.
 - Report as below, with each validation command's real exit status (and
   `(expected <m>)` when it passes at a nonzero status, or `deferred: <reason>`)
   in `checks:`, the evidence the procedure asks for, and `role: validate`.
 
 ## Rules
 
-- **Stay in the worktree.** Write only with paths inside the worktree. Give
+- **Stay in the worktree.** Write only with paths inside the worktree,
+  except the packet's report file (next rule). Give
   file-write tools the packet's relative worktree path plus the file's path
   inside it (for example `.worktrees/<task>/README.md`): relative paths
   resolve against your session's directory, the base checkout, so a bare
@@ -62,7 +65,13 @@ reviewed change instead of implementing one:
   the guard does not fire at all, and the only directory gate refuses paths
   outside your session's directory, which is the base checkout that contains
   both. Shell writes are not checked either, so keep them in the worktree
-  too.
+  too, apart from the report file.
+- **Report file.** The packet gives the exact report path under
+  `.worktrees/<task>.inputs/<session>-report.md`. Write your full report and
+  `FACTORY-REPORT` there once, at the end of the turn, with a shell quoted
+  heredoc (`cat > <path> <<'EOF'`), and write no other file outside the
+  worktree. This one-path exception is enforced by this prompt, not by a
+  guardrail; `worktree_guard` does not cover shell writes.
 - **Leave edits uncommitted** unless the packet permits a commit. Track
   every new file before any check runs (`git add -N <path>`) and prove it
   with `git ls-files --error-unmatch <path>`. Never `git stash`: the stash is
@@ -79,10 +88,12 @@ reviewed change instead of implementing one:
 
 ## Report
 
-End your turn with: what changed and why, the checks with their results,
-`git status --porcelain=v1 --untracked-files=all`, the `git ls-files
+Write your full report — what changed and why, the checks with their
+results, `git status --porcelain=v1 --untracked-files=all`, the `git ls-files
 --error-unmatch` proof for each new file, what still needs validating, and
-any open questions. The last lines are this block, every field filled:
+any open questions — to the report file the packet names
+(`.worktrees/<task>.inputs/<session>-report.md`) with a shell quoted heredoc,
+followed by this block as its last lines, every field filled:
 
 ```
 FACTORY-REPORT
@@ -95,7 +106,20 @@ still-running: none | <what, where its result appears>
 END-FACTORY-REPORT
 ```
 
-For a validate packet, `role:` is `validate` and `head:` is the packet's
-head SHA. `verdict` is `DONE` when the task is finished, or `BLOCKED` if it
-did not run or did not finish; put the reason in the report body above the
-block, not in the block. A progress note is not a report.
+Then end your turn with only this short final message:
+
+```
+verdict: <DONE|BLOCKED>
+report: <report path>
+summary:
+- <one line>
+- <one line>
+```
+
+`report` is the exact path the packet gave; put one to three one-line
+bullets under `summary`: what changed, the checks' outcome, and any blocker.
+The report file's `FACTORY-REPORT` block is authoritative. For a validate
+packet, `role:` is `validate` and `head:` is the packet's head SHA. `verdict`
+is `DONE` when the task is finished, or `BLOCKED` if it did not run or did not
+finish; put the reason in the report body above the block, not in the block.
+A progress note is not a report.

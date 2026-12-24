@@ -34,7 +34,10 @@ tool_groups:
 
 guardrails:
   policies:
-    # Deny every file-writing tool call. Shell redirection is not covered.
+    # Deny every file-writing tool call. Shell redirection is not covered, so
+    # the prompt allows exactly one shell write, the report file under
+    # .worktrees/<task>.inputs/, and nothing else. That one-path limit is
+    # enforced by the prompt, not by this policy.
     read_only_os:
       type: function
       on: [tool_call]
