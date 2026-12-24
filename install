@@ -153,7 +153,6 @@ done
 commit=$(git -C "$kit" rev-parse --verify -q HEAD || echo none)
 dirty=false
 [[ -z $(git -C "$kit" status --porcelain) ]] || dirty=true
-mkdir -p "$kit/state"
 
 record_for() {
   local v; v=$(tier_var "${agent_tier[$1]}")
@@ -241,6 +240,7 @@ for agent in "${ordered[@]}"; do
   agent_id=$(jq -r --arg n "$name" '.[$n].id // empty' <<<"$ids")
   version=$(jq -r --arg n "$name" '.[$n].version // empty' <<<"$ids")
   [[ -n $agent_id ]] || die "$name was added but the server does not list it"
+  mkdir -p "$kit/state"
   jq -cn --arg name "$name" --arg role "$role" --arg tier "$tier" \
     --arg harness "$AK_HARNESS" --arg model "$AK_MODEL" --arg effort "$AK_EFFORT" \
     --arg vendor "$AK_VENDOR" --arg commit "$commit" --argjson dirty "$dirty" \
