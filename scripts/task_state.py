@@ -173,6 +173,7 @@ def replay(events, repo, task):
                 "phase",
                 "timeout",
                 "agent",
+                "session",
                 "head",
             ):
                 if key in event:
@@ -269,6 +270,25 @@ def agent_name(value):
     if not isinstance(value, str) or not value.split():
         return None
     return value.split()[0]
+
+
+def dispatch_for_session(events, session):
+    """The dispatch record for a conversation id, or None."""
+    return next(
+        (
+            event
+            for event in events
+            if event["event"] == "dispatch" and event["session"] == session
+        ),
+        None,
+    )
+
+
+def has_dispatched_agent(events, agent):
+    """Whether any dispatch record names exactly this agent."""
+    return any(
+        event["event"] == "dispatch" and event["agent"] == agent for event in events
+    )
 
 
 def parse_escalations(value):
@@ -746,7 +766,7 @@ def cmd_procedure(args):
 
 def cmd_check(args):
     directory = task_dir(args.root, args.repo, args.task)
-    read_events(directory)
+    events = read_events(directory)
     if not args.command.strip():
         raise StateError("--command must not be empty")
     event = {"event": "check", "command": args.command}
@@ -762,18 +782,45 @@ def cmd_check(args):
         event["exit"] = args.exit
         event["expected"] = expected
         event["passed"] = args.exit == expected
-    if args.phase:
-        if args.phase not in PHASES:
-            raise StateError(f"--phase must be one of {', '.join(PHASES)}")
-        event["phase"] = args.phase
     if args.timeout is not None:
         if args.timeout < 0:
             raise StateError("--timeout must be non-negative")
         event["timeout"] = args.timeout
-    if args.agent:
-        event["agent"] = args.agent
     if args.head:
         event["head"] = check_sha(args.head, "--head", full=False)
+    if args.session is not None:
+        if not SESSION_RE.fullmatch(args.session):
+            raise StateError(f"--session must be one word, got {args.session!r}")
+        dispatch = dispatch_for_session(events, args.session)
+        if dispatch is None:
+            raise StateError(
+                f"session {args.session} has no dispatch record; "
+                "--session must name a dispatched session"
+            )
+        if args.agent is not None and args.agent != dispatch["agent"]:
+            raise StateError(
+                f"--agent {args.agent!r} does not match the dispatched agent "
+                f"{dispatch['agent']!r} for session {args.session}"
+            )
+        if args.phase is not None and args.phase != dispatch["phase"]:
+            raise StateError(
+                f"--phase {args.phase!r} does not match the dispatched phase "
+                f"{dispatch['phase']!r} for session {args.session}"
+            )
+        event["session"] = dispatch["session"]
+        event["agent"] = dispatch["agent"]
+        event["phase"] = dispatch["phase"]
+    else:
+        if args.phase is not None:
+            if args.phase not in PHASES:
+                raise StateError(f"--phase must be one of {', '.join(PHASES)}")
+            event["phase"] = args.phase
+        if args.agent is not None:
+            if not has_dispatched_agent(events, args.agent):
+                raise StateError(
+                    f"--agent {args.agent!r} is not the agent of a dispatched session"
+                )
+            event["agent"] = args.agent
     append_event(directory, event)
     return 0
 
@@ -846,14 +893,7 @@ def cmd_run(args):
             "`<from> -> <to>: <trigger>; ...`"
         )
     session = session_id(fields["session"])
-    dispatch = next(
-        (
-            event
-            for event in events
-            if event["event"] == "dispatch" and event["session"] == session
-        ),
-        None,
-    )
+    dispatch = dispatch_for_session(events, session)
     if dispatch is None:
         raise StateError(
             f"session {session} has no dispatch record; run `dispatch` right "
@@ -1027,7 +1067,11 @@ def build_parser():
     )
     p.add_argument("--phase")
     p.add_argument("--timeout", type=int)
-    p.add_argument("--agent")
+    p.add_argument(
+        "--session",
+        help="dispatched conversation id; derives --agent and --phase",
+    )
+    p.add_argument("--agent", help="a dispatched agent name")
     p.add_argument("--head")
     p.set_defaults(handler=cmd_check)
 
