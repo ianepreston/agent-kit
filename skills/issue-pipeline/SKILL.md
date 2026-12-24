@@ -363,10 +363,10 @@ ask.
    absolute), base SHA, snapshot head SHA and tree, `AGENTS.md` and the
    `review` procedure by their procedure-worktree paths (step 2.3; the
    change may have edited the copies in the review worktree), frozen
-   acceptance criteria (worker copy path + sha256),
-   the acceptance bar (criteria plus correctness, security or data-loss
-   defects reachable in normal use), the draft commit message and PR body
-   for the privacy scan, and the required report. The review is read-only.
+   acceptance criteria (worker copy path + sha256), the acceptance bar
+   ([Acceptance bar](references/review.md#acceptance-bar)), the draft commit
+   message and PR body for the privacy scan, and the required report. The
+   review is read-only.
 5. Dispatch the critic (`purpose: review`; `dispatch --phase review` right
    after the create), wait, collect, and record its run with the report's
    verdict (`run --verdict APPROVE|REQUEST_CHANGES|BLOCKED`) and any checks
