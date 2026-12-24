@@ -54,7 +54,8 @@ reviewed change instead of implementing one:
   resolve against your session's directory, the base checkout, so a bare
   `README.md` edits the base checkout. The worktree guard (claude-sdk tools)
   denies any absolute path (even inside the worktree), a `~` path or a
-  `..`-escaping path, and a denied call ends your turn with no report.
+  `..`-escaping path; a denied call fails, and on some harnesses ends your
+  turn with no report.
   Never edit the base checkout. Nothing enforces that on any harness: the
   guard blocks only absolute, `~` and `..`-escaping paths, so a relative
   path into the base checkout is allowed on every harness. On opencode-native
