@@ -197,7 +197,10 @@ user with the paths (for hooks, the changed hook paths), do not revert it
 yourself (the conductor writes no code), treat that worker turn as a
 failure, and record `changed (<paths>)` in the run record's `base-checkout`
 field; otherwise record `unchanged`. A HEAD move is recorded as `HEAD`; a
-warm-up taken before the snapshot belongs in the snapshot.
+warm-up taken before the snapshot belongs in the snapshot. When factory's
+paired parallel exception has several turns in flight since the last check, a
+change cannot be attributed to one worker: record `changed (<paths>)` for
+every in-flight turn and treat all as failed.
 
 ## Refs
 

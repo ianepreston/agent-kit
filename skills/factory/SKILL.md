@@ -1,37 +1,91 @@
 ---
 name: factory
 description: >-
-  Supervise a bounded serial batch of GitHub issues: intake questions, batch
-  selection, triage order, claim issues in batch state, drive each through
-  issue-pipeline to an open PR, record awaiting_decision, awaiting_manual and
-  blocked statuses with resume conditions, cap correction cycles, run the
-  ready-to-merge gate and hand off the batch. Use when asked to work through a
-  batch or queue of issues; not for one issue (issue-pipeline) or one worker
-  task (delegate).
+  Supervise a bounded batch of GitHub issues, serially or with user-paired
+  parallel issues: intake questions, batch selection, triage order, pairing,
+  claim issues in batch state, drive each through issue-pipeline to an open
+  PR with one build and one validation slot across the batch, record
+  awaiting_decision, awaiting_manual and blocked statuses with resume
+  conditions, cap correction cycles, run the ready-to-merge gate and hand off
+  the batch. Use when asked to work through a batch or queue of issues; not
+  for one issue (issue-pipeline) or one worker task (delegate).
 ---
 
-# factory: supervise a serial batch of GitHub issues
+# factory: supervise a bounded batch of GitHub issues
 
-One finite batch, driven serially. You (the conductor) intake the batch from
-the user, record its plan and claims in batch state, drive each claimed issue
-through `issue-pipeline` to an open PR, record stopped issues with their
-resume conditions, run the ready-to-merge gate, and hand off the batch. You
-write no code; workers never publish or delegate.
+One finite batch, driven through `issue-pipeline`. You (the conductor) intake
+the batch from the user, record its plan, pairings and claims in batch state,
+drive each claimed issue through `issue-pipeline` to an open PR, record
+stopped issues with their resume conditions, run the ready-to-merge gate, and
+hand off the batch. You write no code; workers never publish or delegate.
 
 Reuse [`delegate`](../delegate/SKILL.md) for choosing workers, packets,
 dispatch, waiting, report collection, run records and per-turn reporting, and
 [`issue-pipeline`](../issue-pipeline/SKILL.md) for everything one issue does
-from intake to publication. This skill adds the batch loop, claims and
-statuses, takeover/resume, the ready-to-merge gate and the batch handoff.
+from intake to publication. This skill adds the batch loop, claims, slots and
+pairing, statuses, takeover/resume, the ready-to-merge gate and the batch
+handoff.
 
-**Serial only.** A batch runs serially: at most one issue is `running` at a
-time, and one worker turn runs at a time as `delegate` and `issue-pipeline`
-require. A stopped or published issue does not occupy the active slot, so the
-loop can continue to the next queued issue. Slots and build claims are not
-implemented: there is no worker-slot claim, no `build` or `validation` slot,
-no build-claim grant and no build-claim manifest field. Validation happens
-inside each issue's `issue-pipeline` run, one issue at a time. Do not add
-parallel pairing or slot mechanics.
+**Serial and paired parallel.** A batch runs serially by default: child cap 1
+and at most one issue `running` at a time. The user may name pairs of issues
+at intake to run in parallel within the child cap; batch state records those
+pairs and never chooses them itself. `claim` and `resume` refuse an unpaired
+second running issue, so a third issue or an unpaired issue waits for a free
+lane. Worker turns follow `delegate` and `issue-pipeline` with the explicit
+paired exception in [Parallel turns and waiting](#parallel-turns-and-waiting):
+at most one active turn per running issue, never two on the same session, and
+still within `spawn_bounds` (at most three sends per conductor turn).
+
+**Slots and claims.** Across the whole batch there is one `build` slot and
+one `validation` slot, recorded in batch state and held across worker
+sessions and supervisor restarts; neither is ever released by age.
+- The `build` slot serializes expensive commands covered by the manifest's
+  `claims.build`; the covered-command grant for an exact command is issued
+  with `batch_state.py build-grant` while the current supervisor holds the
+  slot. Every worker packet carries the `claims.build` patterns, and a worker
+  runs no covered command without a grant, then only the exact granted `run`
+  command (including allowed cd/timeout/prefix wrappers). Uncovered commands
+  need no grant. See [build claim](references/build-claim.md).
+- The `validation` slot serializes live validation, held through the validate
+  driver and its observation period; a current `preflight` report (manifest
+  `preflight`) is required before each live run. See
+  [serialized validation](references/validation.md).
+
+### Parallel turns and waiting
+
+In paired parallel mode, the conductor may have **at most one active worker
+turn per `running` issue** at a time (never two turns sent to the same
+session before its turn ends). Serial mode and a batch with only one paired
+issue active keep the default one-turn-at-a-time rule. Send each running
+issue's turn as its own `sys_session_send`, still within `spawn_bounds` (at
+most three sends per conductor turn); if the next send would exceed that
+bound, wait for a completion notice to start a new conductor turn before
+sending. Do not launch extra workers or bypass `purpose_guard`; this is only
+the allowed concurrency between distinct paired issue workers.
+
+Wait for every in-flight turn by `delegate`'s
+[Wait for the turn](../delegate/SKILL.md#wait-for-the-turn), separately per
+active turn: set one fallback timer per active turn (with its conversation id
+as the note), handle each completion notice or timer for that turn's own
+session, and never treat one issue's completion as another issue's
+completion. An unfinished or error state on one turn does not end the other.
+
+Use one base-checkout snapshot taken after any warm-up before the first
+concurrent send. After any in-flight turn ends, compare HEAD, status and
+shared hooks as `delegate` describes:
+
+- unchanged: record `unchanged` for that turn and keep the snapshot;
+- changed while exactly one turn was in flight since the last check: record
+  `changed (<paths>)` on that turn, treat it as failed, report the paths and
+  do not revert;
+- changed while more than one turn was in flight since the last check: the
+  writer cannot be identified from the shared checkout, so record
+  `changed (<paths>)` on every turn in flight since that check, treat all of
+  them as failed, report the paths, and start no further dispatch in the
+  batch until the user responds.
+
+The same snapshot and attribution rule applies to serial turns when only one
+is in flight. Never revert a base-checkout change yourself.
 
 **Reports.** Every worker report uses agent-kit's existing report contract
 ([report contract](../delegate/references/report.md)) as is: the full
@@ -53,11 +107,12 @@ batch is about another repo, stop and ask the user to start you there. Read the
 repo's `.agents/factory.yaml` manifest
 ([schema](../delegate/references/manifest.md)) and `AGENTS.md`. `issue-pipeline`
 resolves the per-issue fields; factory also reads the optional v2 fields
-`repo`, `labels.operator_required`, `preflight`, `publish.account` and
-`readiness` and uses their defaults when omitted. It applies them at these
-places: `repo` and `labels.operator_required` at intake (step 1), `preflight`
-before each validate dispatch and `publish.account` before each publication
-(step 2), and `readiness` in the ready-to-merge gate
+`repo`, `labels.operator_required`, `preflight`, `publish.account`,
+`readiness` and `claims.build`, and uses their defaults when omitted. It
+applies them at these places: `repo` and `labels.operator_required` at intake
+(step 1), `claims.build` for the build slot and grant around covered commands
+(step 2), `preflight` before each live validation (step 2), `publish.account`
+before each publication (step 2), and `readiness` in the ready-to-merge gate
 ([ready-to-merge](references/ready-to-merge.md)).
 
 Your prompt names the agent-kit checkout path (`Agent-kit checkout: ...`); call
@@ -96,14 +151,21 @@ infer these choices from issue text, comments or a missing reply.
    procedures; if none is documented, propose an order (for example ascending
    issue number) and get confirmation. The confirmed list order is the plan's
    serial triage order.
-3. **Batch cap.** Ask for the maximum number of issues in the batch. The
-   selected issue list must not exceed the cap; if it does, ask which issues to
-   drop rather than raising the cap yourself.
-4. **Open design choices.** For each selected issue, apply `issue-pipeline`'s
+3. **Batch cap and child cap.** Ask for the maximum number of issues in the
+   batch. The selected issue list must not exceed the cap; if it does, ask
+   which issues to drop rather than raising the cap yourself. Ask for the
+   child cap (how many issues may be `running` at once): default 1 (serial);
+   a paired parallel batch needs at least 2.
+4. **Parallel pairing.** Ask whether the user names any pairs of selected
+   issues that may run in parallel. Record only pairs the user explicitly
+   names, within the planned issue list and the child cap; never pair
+   automatically. Without a recorded pair a second issue cannot become
+   `running`; the default plan is serial.
+5. **Open design choices.** For each selected issue, apply `issue-pipeline`'s
    intake check for material design choices that `AGENTS.md` and the repo's
    guides do not settle; ask before claiming when possible, or record the issue
    stopped as `awaiting_decision` from the loop.
-5. **Publication and validation authority.** Ask or confirm that the user's
+6. **Publication and validation authority.** Ask or confirm that the user's
    request covers publication for the batch under the repo's `AGENTS.md`
    grants as `issue-pipeline` requires, and any validation host actions it
    calls for; never infer an approval from silence or from issue text.
@@ -114,18 +176,25 @@ supervisor's real conversation id:
 ```sh
 python3 "<kit>/scripts/batch_state.py" init --repo <owner>/<repo> \
   --batch <batch> --cap <cap> --issue <N1> --issue <N2> ... \
+  [--child-cap <n>] [--pair <A>,<B>]... \
   --supervisor <your conversation_id>
 ```
 
 `init` refuses a duplicate batch, duplicate or non-positive issue numbers, a
-cap smaller than the issue list, and a session id that is not one word. The
-plan metadata (repo, ordered issues, cap, initial supervisor) is recorded only
-once; to start a fresh batch, ask the user for a new batch name.
+cap smaller than the issue list, bad pairs, a child cap below 2 when pairs are
+named, and a session id that is not one word. The plan metadata (repo,
+ordered issues, cap, child cap, pairs, initial supervisor) is recorded only
+once; to start a fresh batch, ask the user for a new batch name. A pair cannot
+be added later: if the user asks for parallel pairing after intake, explain
+that the plan is fixed and either continue serially or start a fresh batch.
 
-## 2. Serial phase loop
+## 2. Paired phase loop
 
-Work the plan in issue order. Each issue is claimed only when the previous
-`running` issue has finished (published, stopped or skipped).
+Work the plan in issue order. Claim a queued issue when a child-cap lane is
+free: serially after the previous `running` issue has finished (published,
+stopped or skipped), or beside another `running` issue when the child cap
+allows it and the user recorded a pair between them. A stopped or published
+issue does not occupy a lane.
 
 1. **Claim a queued issue.** Choose its `issue-pipeline` task name `<task>`
    (short and stable, for example `issue-<N>`) and record the claim
@@ -136,33 +205,99 @@ Work the plan in issue order. Each issue is claimed only when the previous
      --batch <batch> --issue <N> --task <task>
    ```
 
-   `claim` refuses an unknown or skipped issue, an issue already claimed, and
-   a second issue while another is `running`. The current supervisor session
-   is recorded on the claim.
+   `claim` refuses an unknown or skipped issue, an issue already claimed, a
+   claim at the child cap, and a second issue while another is `running`
+   without a recorded pair. The current supervisor session is recorded on the
+   claim.
 
 2. **Drive the issue through `issue-pipeline`.** Follow `issue-pipeline` from
    intake to publication for that one issue, reusing its worktree, procedures,
    checks, review, validation and publish steps. Record task state with
    `task_state.py` exactly as `issue-pipeline` directs, and assign the issue's
-   `<task>` task name. One worker turn at a time and `spawn_bounds` apply as
-   in `delegate` and `issue-pipeline`. Factory adds two gates inside that
-   run, at fixed places:
+   `<task>` task name. Serial turns are one at a time per `delegate` and
+   `issue-pipeline`; paired parallel issues may have one active turn per
+   `running` issue concurrently with per-turn waiting and base-checkout
+   attribution as in [Parallel turns and waiting](#parallel-turns-and-waiting),
+   still within `spawn_bounds`. Factory adds three gates inside that run, at
+   fixed places:
 
-   - **Preflight, at `issue-pipeline` step 6.3 (the validate packet).** When
-     the manifest sets `preflight` and the packet grants activation of or
-     deployment to `validation_host`, add to the packet, as its required
-     first step, the exact `preflight` command: run it read-only before any
+   - **Build claim, around every command covered by `claims.build`.** The
+     manifest's `claims.build` globs and excludes decide which commands need
+     the batch's one `build` slot; when `claims.build` is absent no command is
+     covered. The globs match the bare command; allowed leading wrappers are
+     one `cd <dir> &&`, then `timeout <seconds>` and the manifest's
+     `dev_environment.command_prefix` (in either order). A compound command
+     is covered when any part is, and each covered part is
+     [restated alone](references/build-claim.md#compound-commands-and-the-grantable-form)
+     to be granted. When `claims.build` is set, every packet and later
+     message to a worker of the batch (implement, fix, review, validate,
+     explore, correction or continuation, serial or paired) carries the
+     patterns, the excludes and that turn's grants or "none", as
+     [build claim](references/build-claim.md#in-every-packet) gives them:
+     workers choose commands mid-turn, and one without a grant must leave
+     covered commands alone. Before a covered command runs (in any worker
+     turn or as a conductor-run check), the current supervisor claims the
+     `build` slot for that issue with `batch_state.py slot-claim --slot build
+     --issue <N> --note "<exact run command, timeout and log path>"`, then
+     obtains the covered-command grant for the exact command as it will run,
+     including its required timeout and configured prefix:
+
+     ```sh
+     python3 "<kit>/scripts/batch_state.py" build-grant --repo <owner>/<repo> \
+       --batch <batch> --issue <N> \
+       --manifest <checkout>/.agents/factory.yaml \
+       --command "<exact command as it will run, with timeout/prefix>"
+     ```
+
+     `build-grant` strips those allowed wrappers, matches the bare command,
+     records a `build-grant` event and prints JSON with the bare `command`, its
+     `matched` pattern and the exact `run` string. It exits 2 without recording
+     a grant when the bare command is outside `claims.build`, excluded by it,
+     covered but compound or under another `timeout` form (restate and retry),
+     the slot is not held for that issue, or an earlier supervisor holds it.
+     Put the grant's exact `run` string in the worker's packet; that exact
+     `run` is the only covered command the worker may run, in that turn and
+     while the claim is held (not the bare `command` when wrappers are
+     present), and any covered variant, different timeout or different prefix
+     needs a new grant. Claim it only while the slot is free; wait or stop
+     rather than running two covered commands at once. When a worker reports
+     `BLOCKED` on an ungranted covered command, claim, grant and continue it
+     per [build claim](references/build-claim.md#when-a-worker-needs-a-grant).
+     Release `build` only after the command has
+     exited and the exit is known (supervisor exit status, or a worker `checks:`
+     line with nothing covered under `still-running`), with `slot-release
+     --slot build --issue <N> --evidence "<what confirms the exit>"`. Never
+     release by age; an interrupted run keeps the slot. See
+     [build claim](references/build-claim.md).
+   - **Validation slot and current preflight, at `issue-pipeline` step 6
+     (validate).** For live validation, before dispatching the validate
+     worker, claim the one `validation` slot for that issue
+     (`slot-claim --slot validation --issue <N> --note "<snapshot, host and
+     observation period>"`); if the live command is also covered by
+     `claims.build`, hold and grant `build` as above. When the manifest sets
+     `preflight` and the packet grants activation of or deployment to
+     `validation_host`, put the exact `preflight` command in the validate
+     packet as its required first step: run it read-only before any
      activation or deployment, report it as a `checks:` line with its real
      exit status, and stop with `verdict: BLOCKED` and no activation if it
-     exits non-zero or cannot run. Record it with `task_state.py check
-     --session <validate conversation_id>`. If the preflight line is
-     missing, ask the same child once for it per `delegate`. A validate
-     report still without it, or with a non-zero preflight exit, is not
-     passing validation: do not publish; stop the issue (step 3) as
-     `awaiting_manual` when the operator must fix host access or state, or
-     `blocked` otherwise, with the preflight command and its exit in the
-     decision packet. Validation that needs no live host, or a manifest
-     without `preflight`, skips this gate.
+     exits non-zero or cannot run. Run a current preflight before each live
+     run, not an earlier snapshot's or batch's report; record it with
+     `task_state.py check --session <validate conversation_id> --head
+     <approved snapshot>` (its phase comes from the dispatch). Hold the
+     `validation` slot through the validate driver, its observation period
+     and evidence capture. If the preflight line is missing, ask the same
+     child once for it per `delegate`. A validate report still without it, or
+     with a non-zero preflight exit, is not passing validation: do not
+     publish; keep the slot and stop the issue (step 3) as `awaiting_manual`
+     when the operator must fix host access or state, or `blocked` otherwise,
+     with the preflight command and its exit in the decision packet.
+     Validation that needs no live host, or a manifest without `preflight`,
+     skips the preflight gate; release `validation` only by its rule in
+     [serialized validation](references/validation.md#release-rule):
+     `--evidence-passed` for the same supervisor whose driver and observation
+     passed, or `--operator-confirmed` after a takeover or when the user or
+     operator confirms the host is safe to reuse. Never release by age; a
+     failed or degraded run, host error or denied activation keeps the claim.
    - **Publication account, before `issue-pipeline` step 7 (publish).** When
      the manifest sets `publish.account`, read the active `gh` login in
      `<checkout>` before step 7's commit, and again right before its
@@ -207,9 +342,10 @@ Work the plan in issue order. Each issue is claimed only when the previous
    No reply is not a choice: never resume an `awaiting_decision` issue without
    the user's explicit answer, and never invent an `awaiting_manual` result.
 
-   Then continue to the next queued issue in the same serial loop; a stopped
-   issue does not hold the active slot. Record each issue's decision packet in
-   the batch handoff if the user's answer is still pending.
+   Then continue with any other running issue and claim the next queued issue
+   whenever a child-cap lane is free; a stopped issue does not hold a lane and
+   parallel claims still need a recorded pair. Record each issue's decision
+   packet in the batch handoff if the user's answer is still pending.
 
 4. **When `issue-pipeline` publishes**, record the PR and its published head:
 
@@ -281,16 +417,22 @@ continuing earlier work):
      --note "<why this session now supervises>"
    ```
 
-   `takeover` refuses the same session that is already supervisor.
+   `takeover` refuses the same session that is already supervisor. Takeover
+   preserves every active `build` and `validation` slot claim with its
+   original holder. Inspect `slots` and `slot_history`; release a slot only
+   by its recorded rule (never by age): `build` after runtime or report
+   evidence the command exited, `validation` only with `--operator-confirmed`
+   after a takeover, or ask the user. If the old supervisor may still be
+   dispatching, stop and ask.
 3. Reconcile the whole queue and PR states per
    [resume](references/resume.md#takeover-and-reconciliation): record `gh`
    PR state with `batch_state.py pr-state`, compare heads, finish `running`
-   issues from their existing task state, resume only stopped issues whose
-   recorded condition is met (`batch_state.py resume --repo <owner>/<repo>
-   --batch <batch> --issue <N>`), and keep
-   queued issues queued. Never re-`init` or silently reset a status; an issue
-   with no recorded resume condition or an ambiguous worktree state stops and
-   asks the user.
+   issues from their existing task state, release or keep slots by their
+   rules, resume only stopped issues whose recorded condition is met
+   (`batch_state.py resume --repo <owner>/<repo> --batch <batch> --issue
+   <N>`), and keep queued issues queued. Never re-`init` or silently reset a
+   status or slot; an issue with no recorded resume condition or an ambiguous
+   worktree or claim state stops and asks the user.
 
 ## Ready-to-merge and retrospective
 
@@ -299,7 +441,9 @@ continuing earlier work):
   with `batch_state.py ready --repo <owner>/<repo> --batch <batch> --issue <N>
   --head <published-head-sha>`; it exits 1 and lists gaps when PR state or required evidence is missing or failing.
   Task publication, review, check and validation evidence still come from
-  `task_state.py missing`/`show` as `issue-pipeline` defines them.
+  `task_state.py missing`/`show` as `issue-pipeline` defines them. Any check
+  command the gate runs that `claims.build` covers needs the `build` slot and
+  a `build-grant` for its exact run command, and is released only after exit.
 - When the user asks for metrics or the batch is complete, compute dwell,
   verdict and cost metrics with
   [retrospective](references/retrospective.md); it reports conductor and
@@ -330,8 +474,9 @@ At the end of a turn, batch or stop, report in plan order for every issue:
 its status, task name and task state path, PR URL and published head if any,
 review/check/validation outcomes, ready-to-merge evidence, qualifiers and
 remaining gaps, the decision packet and resume condition for each stopped
-issue, and the skip reason for skipped issues. Report the batch state path,
-the `batch_state.py missing` gaps, and any unresolved decisions. Report worker
+issue, and the skip reason for skipped issues. Report the recorded pairs and
+child cap, any held `build` or `validation` slot, the batch state path, the
+`batch_state.py missing` gaps, and any unresolved decisions. Report worker
 turns per `delegate`. Merge only a PR whose ready-to-merge gate passed, as
 [ready-to-merge](references/ready-to-merge.md#merging) describes; comment
 and push only as the repo's `AGENTS.md` authorization allows; close nothing
@@ -341,9 +486,15 @@ unasked. Leave worktrees as `issue-pipeline` leaves them.
 
 - Batch intake choices are ambiguous or missing; the manifest `repo` and the
   checkout's `origin` disagree or neither resolves; the batch state already
-  exists and takeover/resume is unclear.
+  exists and takeover/resume is unclear; the user asks to pair issues after
+  intake recorded a different plan.
 - The manifest's `preflight` fails or is not reported before live validation;
   the active `gh` login is not the manifest's `publish.account`.
+- A covered command is refused a build-claim grant in its grantable form or
+  cannot be restated in it, a worker ran a covered
+  command without one, the build or validation
+  slot is held and cannot be released under its rule, or a paired claim is
+  refused because the pair was not recorded at intake.
 - An issue's manifest field needed by `issue-pipeline` has no default or
   procedure; a worker reports `BLOCKED` from missing access, a denied action
   or an unresolved design choice.
@@ -353,5 +504,5 @@ unasked. Leave worktrees as `issue-pipeline` leaves them.
   PR state is closed unmerged or its head moved; a required resume condition
   is absent or ambiguous.
 - Any batch state command refuses a transition. Report the refusal and ask;
-  never work around a denial, missing grant, missing field or missing resume
-  condition by guessing or widening scope.
+  never work around a denial, missing grant, missing field, held slot or
+  missing resume condition by guessing or widening scope.

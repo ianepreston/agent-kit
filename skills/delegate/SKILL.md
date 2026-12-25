@@ -129,7 +129,10 @@ from exactly what the worker saw.
   `.worktrees/<task>.inputs/<session>-report.md`), formed with the
   conversation id from step 5 before sending; the required report file and
   short final message ([contract](references/report.md#report-file); each
-  role's prompt holds its FACTORY-REPORT block).
+  role's prompt holds its FACTORY-REPORT block); and, in a `factory` batch
+  whose manifest sets `claims.build`, the build-claim section
+  ([build claim](../factory/references/build-claim.md#in-every-packet)): the
+  patterns and excludes, and this turn's grants or "none".
 - **Review**: base SHA, head SHA, PR URL and the PR body verbatim (the
   procedure's privacy scan covers it); the acceptance criteria as frozen
   text (the issue body and the comments that changed the design, not a link
@@ -188,7 +191,12 @@ warm-up, snapshot your workspace's HEAD, status and shared hooks listing as
 Compare all three after every worker turn. Any change: report it to the
 user with the paths, do not revert it yourself (you write no code), treat
 that worker turn as a failure, and record `changed (<paths>)` in the run
-record's `base-checkout` field; otherwise record `unchanged`.
+record's `base-checkout` field; otherwise record `unchanged`. In factory's
+paired parallel exception, a change while several turns were in flight since
+the previous check cannot be attributed to one worker: record
+`changed (<paths>)` on every in-flight turn, treat all as failed, report the
+paths and start no further dispatch in the batch until the user responds.
+With one turn in flight, attribute the change to it as above.
 
 ### Wait for the turn
 
@@ -200,6 +208,14 @@ notice that does not arrive. **Do not poll:** do not call
 turn unless a completion notice arrived or a timer fired, and never loop
 them to check progress. A notification or timer wakes you; otherwise end
 your turn and wait.
+
+**Factory paired parallel exception.** Factory may have one active turn per
+`running` issue concurrently within the child cap, never two turns on the
+same session. Keep per-turn state and wait on each in-flight turn separately
+with the same rules: one fallback timer per active turn (conversation id as
+the note), a completion notice or timer ending one turn never marks another
+turn ended, and an unfinished or error state on one does not end the others.
+Any other batch or standalone task runs one worker turn at a time.
 
 A turn has ended only on one of:
 

@@ -48,13 +48,24 @@ The conductor's `spawn_bounds` guardrail allows at most three
 `sys_session_send` calls per turn; `sys_session_create` is not counted. Any
 inbound message, the user's or a sub-agent completion notice, starts a new
 turn and resets the count. A worker turn (packet, correction or
-continuation) is one send. Run one worker turn at a time anyway: after a
+continuation) is one send. Run one worker turn at a time by default: after a
 send, wait for the turn per `delegate`'s
 [Wait for the turn](../delegate/SKILL.md#wait-for-the-turn) before the next
-dispatch, instead of launching another worker in the same turn. If the
-bound refuses a dispatch, report the error and wait for the next completion
-notice or ask the user; never work around it by launching another agent or
-doing the worker's job yourself.
+dispatch, instead of launching another worker in the same turn. **Factory
+paired parallel exception:** when `factory` has multiple user-paired issues
+`running` within the child cap, the conductor may have one active worker turn
+per `running` issue concurrently (never two turns sent to the same session
+before its turn ends). It sends each issue's turn as its own send, still
+within the three-sends-per-turn bound, waits on every in-flight turn
+separately per `delegate`'s Wait for the turn (one fallback timer per active
+turn, handling each completion notice or timer for its own session), and
+attributes a base-checkout change as `delegate` and `factory` describe: to
+the only in-flight turn when one was in flight, or to every in-flight turn
+since the last check when several were in flight (treat all as failed and
+stop dispatching). Standalone `issue-pipeline` keeps one turn at a time. If
+the bound refuses a dispatch, report the error and wait for the next
+completion notice or ask the user; never work around it by launching another
+agent or doing the worker's job yourself.
 
 ## 1. Intake
 
@@ -201,7 +212,8 @@ never deleted. Before intake, run `task_state show` (exit 2 means no state).
    [Wait for the turn](../delegate/SKILL.md#wait-for-the-turn),
    [step 6](../delegate/SKILL.md#6-collect-the-report) and
    [step 7](../delegate/SKILL.md#7-record-what-it-ran-on). Do not restate or
-   bypass `delegate`'s wait rule. **Record every session** right after
+   bypass `delegate`'s wait rule (including its factory paired parallel
+   exception). **Record every session** right after
    `sys_session_create` returns, before the first `sys_session_send`, for
    every worker this skill dispatches (implement, review and validate
    alike):

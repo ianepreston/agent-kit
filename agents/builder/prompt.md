@@ -82,6 +82,37 @@ reviewed change instead of implementing one:
 - **Checks.** Run the checks the packet lists, in the foreground, and record
   each command's real exit status (with `(expected <m>)` when it passes at a
   nonzero status; never piped into `head` or `tail`).
+- **Build claim.** When your packet lists `claims.build` patterns, never run
+  a covered command without a grant, whether the packet, a procedure or your
+  own judgment calls for it: another worker may be running one. A command is
+  covered when it matches a `commands` glob and no `exclude` glob, after you
+  drop any leading `cd <dir> &&`, `timeout` and the packet's
+  `command_prefix`. A compound command (`&&`, `||`, `;`, `|`, `&`, newlines,
+  groups, loops) is covered when any simple command in it is. Commands that
+  are not covered need no grant: run them as usual.
+  - **Grantable form.** A grant is for one simple command:
+    `[cd <worktree> &&] [<command_prefix>] timeout <seconds> <command>`. When
+    the packet, a procedure or your own plan has a covered command in another
+    form (part of a compound, another `timeout` form, or inside `sh -c`, a
+    substitution or a script you write), restate each covered command alone
+    in this form, request that, and run the uncovered parts as separate
+    commands in the same order, stopping where the original would. This
+    restating is expected; it never makes a covered command run without a
+    grant. If splitting would change what the command does, report `BLOCKED`
+    and say why.
+  - **Granted:** run the grant's exact `run` string in your worktree,
+    including its timeout and prefix, not the bare `command`. Only a leading
+    `cd <worktree> &&` may be added or left out. A different timeout or
+    prefix, or a variant with other flags or arguments, needs its own grant.
+    A grant lasts only for the turn whose message gives it; in a later turn
+    you have only the grants that message lists.
+  - **Not granted:** do not run it in any form. If it is only an extra check
+    of your own, leave it out and name it in the report as not run. If the
+    task needs it, finish what you can without it, then report
+    `verdict: BLOCKED` with every command you need granted, each in the
+    grantable form. The supervisor can grant it and continue this session.
+  - Never claim or release batch slots and never edit batch state. A grant
+    does not loosen your guardrails or authorization.
 - **Stop, don't guess.** An unresolved design choice, missing access or a
   denied command is a blocker to report, with the exact command and what you
   need; do not work around a denial.
