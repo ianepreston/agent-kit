@@ -198,6 +198,12 @@ The first form installs or replaces every agent. The second installs
 dispatches to the candidate workers. The third overrides one agent's tier
 for one run. `--dry-run` runs only the preflight.
 
+The optional `conduct-fallback` conductor tier in `tiers.env` is not used by
+any agent by default. It is the fallback conductor tier for when the default
+conductor model is unavailable or misbehaves; select it for an install with
+`./install --tier conductor=conduct-fallback`, for example
+`./install --suffix cand-$(git rev-parse --short HEAD) --tier conductor=conduct-fallback`.
+
 The preflight checks, for each tier in use, that:
 
 - the harness is `true` in the server's `configured_harnesses` for this host;
