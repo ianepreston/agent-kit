@@ -9,16 +9,17 @@ on top of older code without touching agent-kit.
 `dev_environment.command_prefix` when a packet runs a command under it.
 `issue-pipeline` also
 needs `grants`, `check`, `dev_environment`, `validation_host` and
-`phases.publish`. `factory` also reads `readiness`, `repo`, `publish.account`,
-`labels.operator_required` and `preflight`; `issue-pipeline` run on its own
-does not apply those five. A version 1 manifest (only
-`version: 1`, `agents_md`, `phases`) still works with `delegate`;
-`issue-pipeline` asks the user when a v1 manifest lacks a field it needs
-instead of guessing. In a v2 manifest, omitting `dev_environment` means plain
-`git commit` and omitting `validation_host` means the repo has no dev
+`phases.publish`; it reads the optional `risk` section through
+`scripts/risk_route.py`. `factory` also reads `readiness`, `repo`,
+`publish.account`, `labels.operator_required` and `preflight`;
+`issue-pipeline` run on its own does not apply those five. A version 1
+manifest (only `version: 1`, `agents_md`, `phases`) still works with
+`delegate`; `issue-pipeline` asks the user when a v1 manifest lacks a field it
+needs instead of guessing. In a v2 manifest, omitting `dev_environment` means
+plain `git commit` and omitting `validation_host` means the repo has no dev
 validation host; a missing phase means no procedure, so the conductor asks.
-The `factory` fields are optional v2 fields; omitting one keeps its stated
-default, and no `version` bump is needed.
+The `factory` and `risk` fields are optional v2 fields; omitting one keeps its
+stated default, and no `version` bump is needed.
 
 Readers ignore fields they do not know.
 
@@ -49,6 +50,14 @@ readiness:                       # optional: ready-to-merge conditions
     - <command>
   affected_checks: >-            # rule for which checks a diff affects
     <rule>
+risk:                            # optional: review-routing rules
+  ignore: ["**/generated/**"]    # optional path globs skipped entirely
+  security:                      # any rule group match sets level: high
+    paths: ["**/sops*", "**/firewall*"]
+    keywords: ["openFirewall", "privileged: true"]
+  backup:                        # the backup group also sets backup: true
+    paths: ["**/restic*"]
+    keywords: ["retention", "prune"]
 ```
 
 - `version`: `2` for this schema. `1` is the earlier `agents_md` + `phases`
@@ -103,6 +112,21 @@ readiness:                       # optional: ready-to-merge conditions
   there are no generator commands or no diff-to-check rule: the manifest
   `check` is the check at the reviewed tree, and the absence is recorded as a
   qualifier rather than inventing commands.
+- `risk`: optional review-routing rules. `scripts/risk_route.py` reads the
+  section from `.agents/factory.yaml` at the base commit (unless given a
+  manifest file directly), compares it with the diff between base and
+  snapshot, and prints JSON with `level` (`standard` or `high`), `backup`
+  (boolean), `rules` (matched group names) and `matched` (the path or keyword
+  rule entries that matched). Each key other than `ignore` is a rule group
+  with optional `paths` (globs where `**` crosses path separators and `*` and
+  `?` stay within one path segment) and `keywords` (substrings matched on
+  added and removed diff lines). Any group match sets `level: high`; a
+  `backup` group match also sets `backup: true`. `ignore` is an optional list
+  of path globs for generated files: matched paths and their content are
+  skipped. Renames and deletes match on the old path too; binary files match
+  by path without line scanning. With no `risk` section, or no match, every
+  change is `level: standard` with `backup: false`. Rules live in each repo;
+  agent-kit holds no repo-specific paths.
 - `repo`: optional `OWNER/NAME` for the target repository. At batch intake
   `factory` resolves the checkout's `origin` with
   `gh repo view --json nameWithOwner`; when `repo` is set the two must match

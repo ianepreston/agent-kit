@@ -310,13 +310,38 @@ still missing, stop and ask.
    report is collected and the session is no longer running, per `delegate`
    [step 8](../delegate/SKILL.md#8-report-and-clean-up). Keep snapshot SHAs
    in task state and the report: a later delta review diffs them.
-2. Choose the critic whose vendor differs from **every** vendor that has
+2. Route the review risk deterministically from the base and snapshot
+   before choosing the critic. `risk_route.py` reads the optional `risk:`
+   section from the manifest at the base commit, compares it with the diff
+   and prints JSON (`level`, `backup`, `rules`, `matched`); with no `risk`
+   section every change is `standard`. Pipe its JSON into `task_state.py
+   risk`, which records it and prints the recorded result:
+
+   ```sh
+   python3 "<kit>/scripts/risk_route.py" --checkout <checkout> \
+     --base <base-sha> --snapshot <snapshot> |
+     python3 "<kit>/scripts/task_state.py" risk --repo <owner>/<repo> \
+       --task <task> --base <base-sha> --snapshot <snapshot> --input -
+   ```
+
+   Run this for every review cycle's snapshot; `task_state show` exposes the
+   latest result as `risk`. `high` requests the review on `critic-strong`
+   (Opus); `standard` uses `critic` (Sonnet). When `backup` is true,
+   publication adds the `backup-verification` label and verification note,
+   and the factory ready-to-merge gate surfaces it
+   ([publishing](references/publishing.md#open-the-pr),
+   [ready-to-merge](../factory/references/ready-to-merge.md)).
+3. Choose the critic whose vendor differs from **every** vendor that has
    implemented the change so far (after an escalation to `builder-strong`,
-   both implementer vendors count). Use the roster rows; if a run record
-   reports a model/harness `mismatch`, its vendor is not established, so
-   stop and ask instead of risking same-vendor review. No differing row:
-   stop and ask. Never review same-vendor.
-3. Write the review packet per
+   both implementer vendors count). Start from the roster rows preferred by
+   the route: `critic-strong` for `high`, `critic` for `standard`. If the
+   preferred row's vendor is in the implementer vendor set, choose another
+   row whose vendor differs (for example `critic-alt`) and report that the
+   preferred tier could not be used. If a run record reports a model/harness
+   `mismatch`, its vendor is not established, so stop and ask instead of
+   risking same-vendor review. No differing row: stop and ask. Never review
+   same-vendor, and risk routing never overrides the cross-vendor rule.
+4. Write the review packet per
    [`delegate` step 4](../delegate/SKILL.md#4-write-the-packet) and
    [review](references/review.md#packet): the review worktree (relative and
    absolute), base SHA, snapshot head SHA and tree, `AGENTS.md` and the
@@ -326,13 +351,13 @@ still missing, stop and ask.
    message and PR body for the privacy scan, and the exact report file path
    with the required `FACTORY-REPORT` block and short final message. The
    review is read-only except its report file.
-4. Dispatch the critic (`purpose: review`; `dispatch --phase review` right
+5. Dispatch the critic (`purpose: review`; `dispatch --phase review` right
    after the create) with its exact report file path, wait, collect the
    short final message, and record its run and imported checks with
    `record-turn` before acting on the verdict. Record any check not imported
    from the report with `check --session <critic conversation id>`. Check the
    run record against the roster; report any mismatch first.
-5. Act on the report's verdict (read the full report file only for
+6. Act on the report's verdict (read the full report file only for
    `REQUEST_CHANGES` or `BLOCKED`, or when a finding's details are needed):
    - `APPROVE`: go to step 6 (validation). Carry non-blocking notes into the
      PR body or final report. This snapshot is the **approved snapshot**:

@@ -229,6 +229,11 @@ Work the plan in issue order. Each issue is claimed only when the previous
      --batch <batch> --issue <N> --note "ready-to-merge gate passed"
    ```
 
+   The gate also surfaces the issue's risk route result from task state; when
+   its `backup` flag is true, verify the PR has the `backup-verification`
+   label and the `after merge, confirm a dry-run restore or snapshot listing`
+   verification note, and carry that note into the handoff.
+
    Then merge the PR as
    [ready-to-merge](references/ready-to-merge.md#merging) describes: the
    `outward_gate` guardrail asks the user before `gh pr merge` runs, and

@@ -40,7 +40,9 @@ dispatched (its session's model), the PR's commit trailers or body
 (`Co-Authored-By`, "Generated with"), or ask the user. Choose the critic row
 whose `vendor` differs. Human-written or unknown: the default `critic`, and
 say the implementer was unknown. No row differs: say so and stop; do not
-review same-vendor.
+review same-vendor. Standalone `delegate` uses `critic`; `issue-pipeline`
+routes high-risk changes to `critic-strong`
+([risk routing](../issue-pipeline/references/review.md#route-risk-and-choose-the-critic)).
 
 **Escalation** (implementation only). Start on `builder`. Move to
 `builder-strong`, in a new session, on the first of: the packet's checks

@@ -50,6 +50,10 @@ STATUSES = (
 )
 PR_STATES = ("open", "merged", "closed")
 DEFAULT_READY_CONDITIONS = ("ci", "generated", "affected")
+BACKUP_VERIFICATION_LABEL = "backup-verification"
+BACKUP_VERIFICATION_NOTE = (
+    "after merge, confirm a dry-run restore or snapshot listing"
+)
 
 
 class BatchError(Exception):
@@ -686,6 +690,41 @@ def cmd_evidence(args):
     return 0
 
 
+def task_risk(args, summary, number):
+    """Latest recorded risk route from the issue's task state, or None."""
+    rec = get_issue(summary, number)
+    task = rec.get("task")
+    if not task:
+        return None
+    tasks_root = (
+        Path(args.tasks_root)
+        if getattr(args, "tasks_root", None)
+        else Path(args.root).parent / "tasks"
+    )
+    owner, name = args.repo.lower().split("/")
+    log = tasks_root / owner / name / task / "events.jsonl"
+    if not log.is_file():
+        return None
+    try:
+        lines = log.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    latest = None
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("event") == "risk":
+            latest = {
+                key: event.get(key)
+                for key in ("base", "snapshot", "level", "backup", "rules", "matched")
+            }
+    return latest
+
+
 def cmd_ready(args):
     directory, summary = load_summary(args)
     get_issue(summary, args.issue)
@@ -700,6 +739,8 @@ def cmd_ready(args):
             seen.add(condition)
             unique.append(condition)
     gaps = ready_gaps(summary, args.issue, head, unique)
+    risk = task_risk(args, summary, args.issue)
+    backup = bool(risk and risk.get("backup") is True)
     report = {
         "repo": args.repo,
         "batch": args.batch,
@@ -709,6 +750,10 @@ def cmd_ready(args):
         "ready": not gaps,
         "missing": gaps,
         "evidence": latest_evidence(summary, args.issue, head),
+        "risk": risk,
+        "backup": backup,
+        "labels": [BACKUP_VERIFICATION_LABEL] if backup else [],
+        "verification": [BACKUP_VERIFICATION_NOTE] if backup else [],
     }
     print(json.dumps(report, indent=2))
     return 0 if not gaps else 1
@@ -913,6 +958,14 @@ def build_parser():
         default=[],
         metavar="CONDITION",
         help="required evidence condition (repeat; default: ci, generated, affected)",
+    )
+    p.add_argument(
+        "--tasks-root",
+        dest="tasks_root",
+        help=(
+            "task state root for the issue's risk route "
+            "(default: <root>/../tasks)"
+        ),
     )
     p.set_defaults(handler=cmd_ready)
 

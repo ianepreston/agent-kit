@@ -690,6 +690,70 @@ class BatchStateTests(unittest.TestCase):
             expect=2,
         )
 
+    def test_ready_surfaces_backup_verification_from_task_risk(self):
+        self.init_batch()
+        self.claim(1, task="issue-1")
+        self.publish(1)
+        self.ready_issue(1)
+        _, report = self.ready(1, expect=0)
+        self.assertIsNone(report["risk"])
+        self.assertFalse(report["backup"])
+        self.assertEqual(report["labels"], [])
+        self.assertEqual(report["verification"], [])
+
+        self.write_task_log(
+            "issue-1",
+            [
+                {
+                    "at": "2026-01-01T00:00:00Z",
+                    "event": "risk",
+                    "base": "a" * 40,
+                    "snapshot": HEAD,
+                    "level": "high",
+                    "backup": True,
+                    "rules": ["backup"],
+                    "matched": [],
+                }
+            ],
+        )
+        _, report = self.ready(1, expect=0)
+        self.assertEqual(report["risk"]["level"], "high")
+        self.assertTrue(report["backup"])
+        self.assertEqual(report["labels"], ["backup-verification"])
+        self.assertEqual(
+            report["verification"],
+            ["after merge, confirm a dry-run restore or snapshot listing"],
+        )
+
+        custom = Path(self.temp.name) / "custom-tasks"
+        self.write_task_log(
+            "issue-1",
+            [
+                {
+                    "at": "2026-01-01T00:00:00Z",
+                    "event": "risk",
+                    "level": "standard",
+                    "backup": False,
+                    "rules": [],
+                    "matched": [],
+                }
+            ],
+            root=custom,
+        )
+        process = self.run_cli(
+            "ready",
+            "--issue",
+            "1",
+            "--head",
+            HEAD,
+            "--tasks-root",
+            str(custom),
+            expect=0,
+        )
+        custom_report = json.loads(process.stdout)
+        self.assertFalse(custom_report["backup"])
+        self.assertEqual(custom_report["verification"], [])
+
     # -- conductor usage ---------------------------------------------------
 
     def record_usage(self, data, *extra, expect=0):
