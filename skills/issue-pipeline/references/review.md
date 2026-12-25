@@ -43,7 +43,23 @@ refusal means something wrote to it: keep it and report its
 `git status --short`. Keep the snapshot SHAs in task state and the report:
 a later delta review diffs them.
 
-## Choose the critic
+## Route risk and choose the critic
+
+Run the deterministic risk router on the same base and snapshot before
+choosing the critic, and record its result in task state
+([step 4.2](../SKILL.md#4-review)):
+
+```sh
+python3 "<kit>/scripts/risk_route.py" --checkout <checkout> \
+  --base <base-sha> --snapshot <snapshot>
+```
+
+It reads the target repo's optional `risk:` section from the manifest at the
+base commit. `standard` prefers the default `critic` tier (Claude Sonnet);
+`high` prefers `critic-strong` (Claude Opus). `backup: true` also carries the
+PR `backup-verification` label and verification note through publication, and
+the factory ready-to-merge gate surfaces it. With no `risk` section the
+result is always `standard` with `backup: false`.
 
 The critic's vendor must differ from the vendor of **every** model that
 implemented the change:
@@ -55,8 +71,12 @@ implemented the change:
 - After an escalation to `builder-strong`, the implementer vendors include
   both `builder`'s and `builder-strong`'s. Pick the critic row whose vendor
   is not in that set (with the default tiers, `critic-alt`/Moonshot).
+- The risk route prefers `critic-strong` for `high` and `critic` for
+  `standard`. If that preferred row's vendor is in the implementer vendor
+  set, use another differing-vendor row and report that the preferred tier
+  could not be used.
 - No roster row differs: say so and stop. Never review same-vendor, and
-  never let model routing override this rule.
+  never let risk routing override this rule.
 
 ## Packet
 

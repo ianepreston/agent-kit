@@ -23,11 +23,13 @@ Design and order of work: ianepreston/nixos#1491.
     editing nothing. It writes its report file in
     `.worktrees/<task>.inputs/<session>-report.md` with a prompt-scoped
     shell heredoc, its only write outside the worktree.
-  - `critic`: report-only reviewer (`read_only_os`, `blast_radius` DENY).
-    Its prompt allows exactly one write, the report file under
-    `.worktrees/<task>.inputs/`, via shell quoted heredoc; that one-path
-    limit is enforced by the prompt, not by `read_only_os` (which denies
-    file-writing tools and does not cover shell redirection).
+  - `critic`: report-only reviewer (`read_only_os`, `blast_radius` DENY),
+    installed as `critic` on the default `review` tier and as `critic-strong`
+    on `review-strong` for high-risk routes. Its prompt allows exactly one
+    write, the report file under `.worktrees/<task>.inputs/`, via shell quoted
+    heredoc; that one-path limit is enforced by the prompt, not by
+    `read_only_os` (which denies file-writing tools and does not cover shell
+    redirection).
   - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY). It
     does exactly the packet's question and reports every factual claim with
     a short verbatim excerpt and locator (`path:line` at the stated SHA, a
@@ -41,27 +43,28 @@ Design and order of work: ianepreston/nixos#1491.
     `sys_session_create`/`send`, so workers have no tool to delegate with.
 - `tiers.env`: the only place a model id appears. A tier is
   `<TIER>_HARNESS`, `<TIER>_MODEL`, `<TIER>_EFFORT`, `<TIER>_VENDOR`. An
-  agent is a role on a tier: `AGENT_<name>=<role>:<tier>`. So
-  `builder-strong` is the builder role on a Claude tier, and `critic-alt` is
-  the critic on `review-alt`, for when the implementer shares the default
-  critic's vendor.
+  agent is a role on a tier: `AGENT_<name>=<role>:<tier>`. The default
+  `review` tier runs Claude Sonnet for `critic`; `review-strong` runs Claude
+  Opus for `critic-strong` on high-risk routes. `builder-strong` is the
+  builder role on a Claude tier, and `critic-alt` is the critic on
+  `review-alt`, for when the implementer shares the default critic's vendor.
 - `skills/<name>/`: orchestration skills. `delegate` (one task, one worker),
   `issue-pipeline` (one GitHub issue end to end: intake, worktree, builder,
-  checks, cross-vendor review, fix cycles, validate, publish) and `factory`
-  (a bounded serial batch of issues looping over `issue-pipeline`) are
-  bundled into the conductor through the symlinks
+  checks, deterministic risk route and cross-vendor review, fix cycles,
+  validate, publish) and `factory` (a bounded serial batch of issues looping
+  over `issue-pipeline`) are bundled into the conductor through the symlinks
   `agents/conductor/skills/<name>`, so a candidate conductor carries its own
   copies.
 - `skills/delegate/references/manifest.md`: schema version 2 of a repo's
   `.agents/factory.yaml`: phase procedures (including `publish`), the
   check command and timeout, the dev-environment prefix for commits,
-  the validation host, a `grants` pointer into `AGENTS.md`, and optional
-  fields `readiness`, `repo`, `publish.account`, `labels.operator_required`
-  and `preflight` for `factory`. Version 1 manifests still work for
-  `delegate`.
+  the validation host, a `grants` pointer into `AGENTS.md`, the optional
+  `risk` routing rules for security and backup changes, and optional fields
+  `readiness`, `repo`, `publish.account`, `labels.operator_required` and
+  `preflight` for `factory`. Version 1 manifests still work for `delegate`.
 - `skills/issue-pipeline/references/`: publication rules
-  (`publishing.md`), review packet and delta-review rules (`review.md`),
-  and task state layout, CLI and prep helpers (`state.md`).
+  (`publishing.md`), risk routing, review packet and delta-review rules
+  (`review.md`), and task state layout, CLI and prep helpers (`state.md`).
 - `skills/factory/references/`: batch state, claims, caps and takeover
   (`queue.md`), statuses, decision packets, resume and PR-state reconcile
   (`resume.md`), the ready-to-merge gate and manifest `readiness` conditions
@@ -71,9 +74,19 @@ Design and order of work: ianepreston/nixos#1491.
   It renders `${AK_KIT}` (this checkout's absolute path) into the
   conductor's prompt so the conductor can run `scripts/task_state.py` from
   any target repo.
+- `scripts/risk_route.py`: deterministic review-risk router. Reads the
+  optional `risk:` section of the target repo's `.agents/factory.yaml` at the
+  base commit, diffs base against snapshot, and prints JSON with `level`
+  (`standard` or `high`), `backup`, matched rule names and matched path or
+  keyword entries. Matches repo-relative globs, added and removed line
+  keywords, renames and deletes on the old path too, binary files by path,
+  and skips an optional `ignore:` list of generated-file globs. With no
+  `risk:` section every change is `standard`. `scripts/risk_route_test.py`
+  tests it.
 - `scripts/task_state.py`: records issue-pipeline task state (frozen issue
   text and sha256 with `intake` or `freeze-issue` and `inputs`, base SHA,
-  procedures (`procedure`/`procedures`), checks with exit statuses,
+  procedures (`procedure`/`procedures`), risk-route results
+  (`risk`), checks with exit statuses,
   operator-run validation events with role `operator`, command, exit status,
   head SHA and optional note, every dispatched worker session and its run
   record and verdict with its optional `cause` (`boot-failure` for a worker
@@ -89,12 +102,23 @@ Design and order of work: ianepreston/nixos#1491.
   the last review approved the final change, each escalation's trigger is on
   record, and a published task has a usage event). `scripts/task_state_test.py`
   tests it.
+- `scripts/batch_state.py`: records serial factory batch state (plan metadata
+  and cap, `issue:<n>` claims and task names, per-issue statuses with resume
+  conditions, supervisor takeover, `gh` PR-state reconcile input,
+  ready-to-merge evidence per head SHA, gate evaluation including the task's
+  risk-route backup verification flag and note, conductor usage with
+  the conductor share split from the claimed tasks' worker run records where
+  possible, and completeness check) in an append-only log under
+  `state/batches/<owner>/<repo>/<batch>/`, with `claim`, `stop`, `resume`,
+  `publish`, `done`, `skip`, `takeover`, `pr-state`, `evidence`, `ready`,
+  `usage`, `show` and `missing` subcommands. `scripts/batch_state_test.py`
+  tests it.
 - `scripts/error_text.py`: sanitizes error text to one line of at most 200
   characters with a short error class, replacing home paths with `~`, temp
   paths with `<tmp>` and tokens, keys and account ids with `<redacted>`.
   `scripts/error_text_test.py` tests it; `task_state.py`, `batch_state.py`,
-  `pipeline.py`, `harness_ready.py` and `agent_ids.py` use it for errors they
-  report or record.
+  `pipeline.py`, `risk_route.py`, `harness_ready.py` and `agent_ids.py` use
+  it for errors they report or record.
 - `scripts/pipeline.py`: composite prep helpers the conductor runs from its
   shell: `task-prep` (task and procedure worktrees, base record, task
   worktree warm-up), `warm-up` (shared-hooks hash before/after, dev-env
@@ -104,16 +128,6 @@ Design and order of work: ianepreston/nixos#1491.
   warm-up, approved tree). It writes only worktrees/git objects and task
   state under `state/`, takes input on stdin and records hook outcomes with
   the shared-hooks recipe. `scripts/pipeline_test.py` tests it.
-- `scripts/batch_state.py`: records serial factory batch state (plan metadata
-  and cap, `issue:<n>` claims and task names, per-issue statuses with resume
-  conditions, supervisor takeover, `gh` PR-state reconcile input,
-  ready-to-merge evidence per head SHA, gate evaluation, conductor usage with
-  the conductor share split from the claimed tasks' worker run records where
-  possible, and completeness check) in an append-only log under
-  `state/batches/<owner>/<repo>/<batch>/`, with `claim`, `stop`, `resume`,
-  `publish`, `done`, `skip`, `takeover`, `pr-state`, `evidence`, `ready`,
-  `usage`, `show` and `missing` subcommands. `scripts/batch_state_test.py`
-  tests it.
 - `scripts/skill_frontmatter_test.py`: every `SKILL.md` frontmatter must parse
   as strict YAML with string `name` and `description` (pi rejects what
   Claude Code tolerates). `scripts/check` runs it under the dev shell.

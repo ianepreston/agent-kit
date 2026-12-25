@@ -230,6 +230,14 @@ PR reports how the change was made:
   worktree, or commit). A step that ran with no record (for example the
   commit after a takeover) is `not recorded`, never `none`. Report a
   rewrite without reverting it.
+- **Backup verification**: when `task_state show`'s latest `risk` has
+  `backup: true`, include a `## Backup verification` section in the body
+  with the note `after merge, confirm a dry-run restore or snapshot
+  listing`, and add the `backup-verification` label with
+  `gh pr edit <pr-url> --repo <owner>/<repo> --add-label
+  backup-verification` (or `--label backup-verification` on `gh pr
+  create`). The factory ready-to-merge gate surfaces the note and checks the
+  PR carries the label and note.
 
 The draft body the critic privacy-scans includes the run records known at
 review time; after review, add only the later `AGENT-KIT-RUN` blocks, the
@@ -274,7 +282,8 @@ Delete nothing. Leave the worktree in place and report its path. Report the
 PR URL, reviewed head/tree, published head/tree and whether they match,
 shared-hook changes from the warm-ups and the commit as the PR body's
 hooks field gives them (from task state), the checks and validation
-evidence, review verdicts, remaining limits and any
+evidence, review verdicts, the risk route result and its backup
+verification note when `backup` is true, remaining limits and any
 conditions the repo requires before merge (CI, generated files, affected
 Linux checks, pending live validation). Publication itself merges nothing.
 

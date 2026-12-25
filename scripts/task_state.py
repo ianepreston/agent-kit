@@ -8,8 +8,8 @@ State lives outside the target repo and its worktree, under
   issue.md       frozen issue text and design-changing comments
 
 Commands: intake, init, base, freeze-issue, inputs, procedure, procedures,
-check, operator-validation, dispatch, record-turn, run, escalation, hooks,
-usage, head, publish, show, missing. See
+risk, check, operator-validation, dispatch, record-turn, run, escalation,
+hooks, usage, head, publish, show, missing. See
 skills/issue-pipeline/references/state.md.
 """
 
@@ -162,6 +162,7 @@ def replay(events, repo, task):
         "runs": [],
         "escalations": [],
         "hooks": [],
+        "risk": None,
         "usage": None,
         "head": None,
         "publish": None,
@@ -277,6 +278,15 @@ def replay(events, repo, task):
                     "changed": event.get("changed", []),
                 }
             )
+        elif kind == "risk":
+            summary["risk"] = {
+                "base": event["base"],
+                "snapshot": event["snapshot"],
+                "level": event["level"],
+                "backup": event["backup"],
+                "rules": event.get("rules", []),
+                "matched": event.get("matched", []),
+            }
         elif kind == "usage":
             summary["usage"] = {
                 "session": event.get("session"),
@@ -1500,6 +1510,52 @@ def cmd_procedure(args):
     return 0
 
 
+def cmd_risk(args):
+    directory = task_dir(args.root, args.repo, args.task)
+    read_events(directory)
+    base = check_sha(args.base, "--base", full=False)
+    snapshot = check_sha(args.snapshot, "--snapshot", full=False)
+    if args.input == "-":
+        text = sys.stdin.read()
+    else:
+        text = Path(args.input).read_text(encoding="utf-8")
+    if not text.strip():
+        raise StateError("risk input is empty")
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise StateError(f"risk input is not valid JSON: {error}")
+    if not isinstance(result, dict):
+        raise StateError("risk input must be a JSON object")
+    level = result.get("level")
+    if level not in ("standard", "high"):
+        raise StateError("risk level must be `standard` or `high`")
+    backup = result.get("backup")
+    if not isinstance(backup, bool):
+        raise StateError("risk backup must be true or false")
+    rules = result.get("rules", [])
+    if not isinstance(rules, list) or not all(
+        isinstance(rule, str) for rule in rules
+    ):
+        raise StateError("risk rules must be a list of strings")
+    matched = result.get("matched", [])
+    if not isinstance(matched, list) or not all(
+        isinstance(item, dict) for item in matched
+    ):
+        raise StateError("risk matched must be a list of objects")
+    stored = {
+        "base": base,
+        "snapshot": snapshot,
+        "level": level,
+        "backup": backup,
+        "rules": rules,
+        "matched": matched,
+    }
+    append_event(directory, {"event": "risk", **stored})
+    print(json.dumps(stored, indent=2))
+    return 0
+
+
 def cmd_check(args):
     directory = task_dir(args.root, args.repo, args.task)
     events = read_events(directory)
@@ -2102,6 +2158,18 @@ def build_parser():
     )
     p.add_argument("--repo-commit", required=True)
     p.set_defaults(handler=cmd_procedures)
+
+    p = task_parser(
+        sub, "risk", "record a risk-route result for a base and snapshot"
+    )
+    p.add_argument("--base", required=True, help="base commit SHA")
+    p.add_argument("--snapshot", required=True, help="snapshot commit SHA")
+    p.add_argument(
+        "--input",
+        required=True,
+        help="risk_route.py JSON, or - for stdin",
+    )
+    p.set_defaults(handler=cmd_risk)
 
     p = task_parser(sub, "check", "record a check command and exit status")
     p.add_argument("--command", required=True)

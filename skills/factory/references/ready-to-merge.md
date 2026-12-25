@@ -92,6 +92,13 @@ All five must hold at the published head before the issue is marked `done`.
    issue `published`; record or ask for the missing evidence rather than
    waiving it.
 
+   If `show`'s latest `risk` has `backup: true`, also verify the PR carries
+   the `backup-verification` label and the verification note `after merge,
+   confirm a dry-run restore or snapshot listing` in its body. A missing
+   label or note keeps the issue `published` until fixed; report the
+   post-merge verification in the gate report and handoff rather than treating
+   it as pre-merge evidence.
+
 ## Evaluate and record
 
 The batch-side conditions (1-4, with `pr-state` and evidence at the published
@@ -108,7 +115,11 @@ conditions (`ci`, `generated`, `affected` by default; `--require` names custom
 or repo-specific conditions) exist with the latest status `pass`. A missing
 condition, a `fail` or a moved/closed PR makes it exit 1 and list each gap.
 Qualifiers are reported with the evidence but never satisfy a missing or
-failed condition.
+failed condition. It also reads the issue's task state under the sibling
+`tasks` root (or `--tasks-root`) and reports the latest `risk` result plus
+`backup`, `labels` (`backup-verification` when backup is true) and
+`verification` (the post-merge note), so the gate report and handoff surface
+them.
 
 **Refusal.** If `ready` exits 1, or condition 5 fails, the issue is not
 ready-to-merge: do not mark it `done`. Keep `published`, record the failing or
@@ -127,7 +138,8 @@ python3 "<kit>/scripts/batch_state.py" done --repo <owner>/<repo> \
 ```
 
 Report the PR URL, reviewed/published head and tree, each condition with its
-evidence and qualifier, validation outcome and any remaining limits.
+evidence and qualifier, validation outcome, the risk route result and any
+backup verification remaining after merge, and any remaining limits.
 
 ## Merging
 

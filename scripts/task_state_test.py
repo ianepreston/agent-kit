@@ -2526,6 +2526,110 @@ class TaskStateTests(unittest.TestCase):
         self.assertEqual(shown["runs"], [])
         self.assertEqual(shown["checks"], [])
 
+    # -- risk routing ------------------------------------------------------
+
+    def test_risk_records_the_latest_route_result(self):
+        self.init_task()
+        standard = {
+            "level": "standard",
+            "backup": False,
+            "rules": [],
+            "matched": [],
+        }
+        process = self.run_cli(
+            "risk",
+            "--base",
+            BASE,
+            "--snapshot",
+            SNAP,
+            "--input",
+            "-",
+            stdin=json.dumps(standard),
+        )
+        printed = json.loads(process.stdout)
+        self.assertEqual(printed["level"], "standard")
+        self.assertFalse(printed["backup"])
+        self.assertEqual(printed["base"], BASE)
+        self.assertEqual(printed["snapshot"], SNAP)
+        high = {
+            "level": "high",
+            "backup": True,
+            "rules": ["backup"],
+            "matched": [
+                {
+                    "rule": "backup",
+                    "kind": "keyword",
+                    "pattern": "prune",
+                    "path": "backup.nix",
+                    "side": "removed",
+                    "change": "M",
+                }
+            ],
+        }
+        self.run_cli(
+            "risk",
+            "--base",
+            BASE,
+            "--snapshot",
+            FINAL,
+            "--input",
+            "-",
+            stdin=json.dumps(high),
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["events"].count("risk"), 2)
+        self.assertEqual(
+            shown["risk"],
+            {
+                "base": BASE,
+                "snapshot": FINAL,
+                "level": "high",
+                "backup": True,
+                "rules": ["backup"],
+                "matched": high["matched"],
+            },
+        )
+
+    def test_risk_refuses_bad_input_and_appends_nothing(self):
+        self.init_task()
+        self.run_cli(
+            "risk",
+            "--base",
+            BASE,
+            "--snapshot",
+            SNAP,
+            "--input",
+            "-",
+            stdin="  ",
+            expect=2,
+        )
+        bad_values = [
+            "not json",
+            "[]",
+            json.dumps({"level": "other", "backup": False}),
+            json.dumps({"level": "standard", "backup": "no"}),
+            json.dumps({"level": "standard", "backup": False, "rules": "security"}),
+            json.dumps(
+                {"level": "standard", "backup": False, "matched": ["security"]}
+            ),
+        ]
+        for value in bad_values:
+            with self.subTest(value=value):
+                self.run_cli(
+                    "risk",
+                    "--base",
+                    BASE,
+                    "--snapshot",
+                    SNAP,
+                    "--input",
+                    "-",
+                    stdin=value,
+                    expect=2,
+                )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertIsNone(shown["risk"])
+        self.assertNotIn("risk", shown["events"])
+
 
 if __name__ == "__main__":
     unittest.main()

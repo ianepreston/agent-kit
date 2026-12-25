@@ -17,11 +17,11 @@ cannot collide; `state/` is git-ignored. Record state only by running
 All commands accept `--root <dir>` (default `<agent-kit>/state/tasks`). The
 scripts use only the Python 3 standard library.
 
-Commands that take text (`intake`, `freeze-issue`, `run`, `record-turn`,
-`usage`) read stdin with `--input -` or `--report -`, because you cannot
-write a file; feed them a pipe from `gh`/a tool result or a quoted heredoc
-(`<<'EOF'`, so `$0.12` stays as written) with a delimiter absent from the
-text. Never use an unquoted heredoc, `echo` or a temporary file.
+Commands that take text (`intake`, `freeze-issue`, `risk`, `run`,
+`record-turn`, `usage`) read stdin with `--input -` or `--report -`, because
+you cannot write a file; feed them a pipe from `gh`/a tool result or a quoted
+heredoc (`<<'EOF'`, so `$0.12` stays as written) with a delimiter absent from
+the text. Never use an unquoted heredoc, `echo` or a temporary file.
 
 ## Prep helpers (`scripts/pipeline.py`)
 
@@ -158,6 +158,22 @@ they were read at (the base SHA, since workers read from the procedure
 worktree). `procedures` records several phases in one call in the order
 given; each phase appears once with a non-empty path, and nothing is
 appended on a bad pair.
+
+### `risk`
+
+```sh
+python3 "<kit>/scripts/risk_route.py" --checkout <checkout> \
+  --base <base-sha> --snapshot <snapshot> |
+  python3 "$kit/scripts/task_state.py" risk --repo <owner>/<repo> \
+    --task <task> --base <base-sha> --snapshot <snapshot> --input -
+```
+
+Records the deterministic risk-route result for the base and snapshot from
+`risk_route.py`'s JSON on stdin (or `--input <file>`), and prints the stored
+result. `level` must be `standard` or `high`, `backup` a boolean, and `rules`
+and `matched` lists; nothing is appended on bad input. Record it for every
+review cycle's snapshot; `show` exposes the latest as `risk` with `base`,
+`snapshot`, `level`, `backup`, `rules` and `matched`.
 
 ### `check`
 
@@ -393,8 +409,9 @@ task_state.py show --repo <owner>/<repo> --task <task>
 Replays `events.jsonl` into one JSON summary: `base`, `issue`, `inputs`,
 `procedures`, `checks`, `operator_validations`, `runs` (one per session,
 with `verdict` and `cause`), `escalations`, `hooks` (each in order with
-`step`, `worktree`, `outcome`, `changed`), `usage` (latest event with
-`session`, `baseline`, `cumulative`, `total`, `by_model` including
+`step`, `worktree`, `outcome`, `changed`), `risk` (latest route result with
+`base`, `snapshot`, `level`, `backup`, `rules`, `matched`), `usage` (latest
+event with `session`, `baseline`, `cumulative`, `total`, `by_model` including
 `workers`/`conductor`, `notes`), `head`, `publish` and `events`. Exits 2 if
 the task does not exist.
 
