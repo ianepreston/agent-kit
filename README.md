@@ -72,7 +72,8 @@ Design and order of work: ianepreston/nixos#1491.
   procedures (`procedure`/`procedures`), checks with exit statuses,
   operator-run validation events with role `operator`, command, exit status,
   head SHA and optional note, every dispatched worker session and its run
-  record and verdict (from a report file with `run --from-report` or
+  record and verdict with its optional `cause` (`boot-failure` for a worker
+  that could not boot; from a report file with `run --from-report` or
   `record-turn`, optionally importing its `checks:` lines), escalations
   (also with `dispatch --escalate-*`), shared-hook outcomes, the task's
   share of the conductor session usage (the session snapshot minus its
@@ -84,6 +85,12 @@ Design and order of work: ianepreston/nixos#1491.
   the last review approved the final change, each escalation's trigger is on
   record, and a published task has a usage event). `scripts/task_state_test.py`
   tests it.
+- `scripts/error_text.py`: sanitizes error text to one line of at most 200
+  characters with a short error class, replacing home paths with `~`, temp
+  paths with `<tmp>` and tokens, keys and account ids with `<redacted>`.
+  `scripts/error_text_test.py` tests it; `task_state.py`, `batch_state.py`,
+  `pipeline.py`, `harness_ready.py` and `agent_ids.py` use it for errors they
+  report or record.
 - `scripts/pipeline.py`: composite prep helpers the conductor runs from its
   shell: `task-prep` (task and procedure worktrees, base record, task
   worktree warm-up), `warm-up` (shared-hooks hash before/after, dev-env

@@ -11,25 +11,43 @@ Uses private helpers of omnigent 0.25.0 (`_agent_api_client`,
 
 import json
 import sys
+from pathlib import Path
 
-from omnigent.cli import _agent_api_client, _list_agents
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import error_text  # noqa: E402
 
 
 def main() -> int:
-    with _agent_api_client(None) as client:
-        rows = _list_agents(client)
-    out: dict[str, dict[str, object]] = {}
-    for row in rows:
-        name = row.get("name")
-        if not isinstance(name, str):
-            continue
-        if name in out:
-            print(f"agent_ids: two agents are named {name!r}", file=sys.stderr)
-            return 2
-        out[name] = {"id": row["id"], "version": row.get("version")}
-    json.dump(out, sys.stdout)
-    print()
-    return 0
+    try:
+        from omnigent.cli import _agent_api_client, _list_agents
+
+        with _agent_api_client(None) as client:
+            rows = _list_agents(client)
+        out: dict[str, dict[str, object]] = {}
+        for row in rows:
+            name = row.get("name")
+            if not isinstance(name, str):
+                continue
+            if name in out:
+                print(
+                    error_text.error_line(
+                        f"two agents are named {name!r}",
+                        prefix="agent_ids",
+                        error_class="AgentIdsError",
+                    ),
+                    file=sys.stderr,
+                )
+                return 2
+            out[name] = {"id": row["id"], "version": row.get("version")}
+        json.dump(out, sys.stdout)
+        print()
+        return 0
+    except Exception as error:  # noqa: BLE001 - report one sanitized error line
+        print(
+            error_text.error_line(error, prefix="agent_ids"),
+            file=sys.stderr,
+        )
+        return 2
 
 
 if __name__ == "__main__":

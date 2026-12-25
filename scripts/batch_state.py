@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import error_text  # noqa: E402
 from task_state import (  # noqa: E402
     StateError as UsageStateError,
     parse_usage_input,
@@ -742,7 +743,8 @@ def task_worker_usage(args, summary):
             ]
         except (OSError, json.JSONDecodeError) as error:
             notes.append(
-                f"unreadable task log for issue {number} (task {task}): {error}"
+                f"unreadable task log for issue {number} (task {task}): "
+                + error_text.error_line(error)
             )
             continue
         runs = {}
@@ -941,10 +943,10 @@ def main(argv=None):
     try:
         return args.handler(args)
     except BatchError as error:
-        print(f"batch_state: {error}", file=sys.stderr)
+        print(error_text.error_line(error, prefix="batch_state"), file=sys.stderr)
         return 2
     except OSError as error:
-        print(f"batch_state: {error}", file=sys.stderr)
+        print(error_text.error_line(error, prefix="batch_state"), file=sys.stderr)
         return 2
 
 

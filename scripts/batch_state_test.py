@@ -270,6 +270,11 @@ class BatchStateTests(unittest.TestCase):
     def test_uninitialized_batch_is_an_error(self):
         process = self.run_cli("show", expect=2)
         self.assertIn("not initialized", process.stderr)
+        line = process.stderr.strip()
+        self.assertTrue(line.startswith("batch_state: BatchError: "))
+        self.assertIn("<tmp>", line)
+        self.assertNotIn(str(self.root), line)
+        self.assertLessEqual(len(line), 200)
         self.run_cli("missing", expect=2)
         self.run_cli("claim", "--issue", "1", "--task", "issue-1", expect=2)
 
