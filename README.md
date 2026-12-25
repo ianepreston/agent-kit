@@ -28,8 +28,12 @@ Design and order of work: ianepreston/nixos#1491.
     `.worktrees/<task>.inputs/`, via shell quoted heredoc; that one-path
     limit is enforced by the prompt, not by `read_only_os` (which denies
     file-writing tools and does not cover shell redirection).
-  - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY). Its
-    prompt allows exactly one write, the report file under
+  - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY). It
+    does exactly the packet's question and reports every factual claim with
+    a short verbatim excerpt and locator (`path:line` at the stated SHA, a
+    command and its output, or a URL), inferences labelled as inference, and
+    empty, missing or unreadable sources stated explicitly. Its prompt
+    allows exactly one write, the report file under
     `.worktrees/<task>.inputs/`, via shell quoted heredoc; that one-path
     limit is enforced by the prompt, not by `read_only_os` (which denies
     file-writing tools and does not cover shell redirection).

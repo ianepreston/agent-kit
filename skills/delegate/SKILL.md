@@ -115,8 +115,16 @@ from exactly what the worker saw.
   permitted files or contracts, the checks to run (exact commands, each in
   `timeout <s>`), and the git policy: edits stay uncommitted unless the user
   asked for commits; no push or PR either way.
-- **Explore**: the question, and any files, SHAs or limits on how far to
-  look.
+- **Explore**: the question; any files, SHAs or limits on how far to
+  look; and the report sections the scout must answer under, normally
+  `## Answer`, `## Inference`, `## Empty or unreadable sources`, and
+  `## Limits`. Ask that `## Answer` give each factual claim with its short
+  verbatim excerpt and locator (`path:line` at the stated SHA, a command and
+  its output, or a URL), `## Inference` label each inference as inference
+  and what it is based on, `## Empty or unreadable sources` name each source
+  checked as empty, missing or unreadable and what was checked, and
+  `## Limits` say where the scout stopped short
+  ([explore report](references/report.md#explore-report)).
 
 ## 5. Dispatch
 
