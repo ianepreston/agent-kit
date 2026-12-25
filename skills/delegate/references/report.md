@@ -25,6 +25,26 @@ A missing report file, or one without a complete `FACTORY-REPORT` block, is a
 missing report: the conductor sends one continuation per
 [delegate step 6](../SKILL.md#6-collect-the-report).
 
+## Explore report
+
+An explore report answers the packet's question under the headings the packet
+asks for, normally `## Answer`, `## Inference`,
+`## Empty or unreadable sources`, and `## Limits`.
+
+- `## Answer`: each factual claim with a short verbatim excerpt and a
+  locator: `path:line` at the commit SHA read, a command and its output, or
+  a URL. Quote rather than paraphrase where accuracy matters. Keep excerpts
+  short so the conductor's context does not grow.
+- `## Inference`: each inference labelled as inference, with what it is
+  inferred from; never present as a quoted fact.
+- `## Empty or unreadable sources`: each source checked as empty, missing or
+  unreadable, naming the path, command or URL and what it returned. Never
+  fill a gap.
+- `## Limits`: where the scout stopped short. The scout does exactly the
+  question in the packet and stops; it does not widen it.
+
+The FACTORY-REPORT block below still ends the file.
+
 ## Short final message
 
 End the turn with this shape: the verdict, the report path, and a few
