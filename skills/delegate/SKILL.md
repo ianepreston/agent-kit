@@ -21,9 +21,9 @@ in that repo's checkout.
 
 | task | role | purpose | default agent |
 |---|---|---|---|
-| review a change, second opinion | critic | `review` | `critic`, or `critic-alt` (below) |
+| review a change, second opinion | critic | `review` | `critic`, or `critic-alt` (below; excluded for a Kimi-built change) |
 | question about a codebase | scout | `explore` | `scout` |
-| bounded implementation | builder | `implement` | `builder`; `builder-strong` on escalation |
+| bounded implementation | builder | `implement` | `builder`; `builder-strong` when a second fix cycle is needed; `builder-fallback` on Claude-quota fallback |
 
 Use the roster's exact agent names and `agent_id`, with any suffix.
 
@@ -34,22 +34,37 @@ available only when its harness value is exactly `true`; `needs-auth`,
 Stay silent when every row is ready. When rows are unavailable, tell the
 user only about those unavailable rows and why, and do not dispatch to them.
 
-**Critic vendor.** The critic's vendor must differ from the vendor of the
-model that implemented the change. Find the implementer: a worker you
-dispatched (its session's model), the PR's commit trailers or body
+**Critic vendor.** The critic's vendor must differ from the vendor of every
+model that implemented the change: every implementer session that made a
+change (`builder`, `builder-strong`, `builder-fallback`). A session whose
+turns all failed on the Claude usage window (cause `quota-exhausted`) made
+no change and adds no vendor. Find the implementers: a
+worker you dispatched (each session's model), the PR's commit trailers or body
 (`Co-Authored-By`, "Generated with"), or ask the user. Choose the critic row
-whose `vendor` differs. Human-written or unknown: the default `critic`, and
-say the implementer was unknown. No row differs: say so and stop; do not
-review same-vendor. Standalone `delegate` uses `critic`; `issue-pipeline`
-routes high-risk changes to `critic-strong`
+whose `vendor` differs from the whole implementer vendor set. A Kimi-built
+change (`builder-fallback`, Moonshot) excludes `critic-alt` (also Moonshot),
+and a change that both a Claude session (`builder-strong`, Anthropic) and
+`builder-fallback` (Kimi) changed has no differing-vendor row. Human-written
+or unknown: the default `critic`, and say the implementer was unknown. No row
+differs: say so and stop; do not review same-vendor. Standalone `delegate`
+uses `critic`; `issue-pipeline` routes high-risk changes to `critic-strong`
 ([risk routing](../issue-pipeline/references/review.md#route-risk-and-choose-the-critic)).
 
-**Escalation** (implementation only). Start on `builder`. Move to
-`builder-strong`, in a new session, on the first of: the packet's checks
-still fail after builder's own fix attempt; the critic returns a blocking
-finding; a second fix cycle on the worker's own output is needed; or the
-user marked the task `hard`. Record each escalation and its trigger in the
-run record.
+**Escalation** (implementation only). Start on `builder`. A first failing
+check after the builder's own fix attempt or a first blocking critic finding
+gets one fix cycle on the same `builder` session; escalate to
+`builder-strong`, in a new session, only when a second fix cycle is needed,
+with trigger `second-fix-cycle`. The user marking the task `hard` at intake
+starts on `builder-strong` and records trigger `hard-at-intake`. When a turn
+of a Claude-tier implementer session fails because the usage window is
+exhausted, keep its dispatch and any escalation that started it, record its
+run `BLOCKED` with cause `quota-exhausted` (its `escalations` field lists the
+escalation that started it), then fall back to `builder-fallback` (Kimi on
+OpenCode Go) in a new session, recording trigger `quota-fallback` from the
+quota-failed agent (`builder-strong -> builder-fallback`, or `builder ->
+builder-fallback` for a Claude-tier `builder`). Do not dispatch to the
+quota-failed agent again in that task; `issue-pipeline` step 5 has the full
+order. Record each escalation and its trigger in the run record.
 
 ## 2. Resolve the repo procedure
 
@@ -288,8 +303,11 @@ Record the turn with `run --verdict BLOCKED --cause boot-failure`, or
 a review, offer the other critic row only if its vendor still differs from
 the implementer; when no differing-vendor row remains, say so and stop.
 
-Budget (`403 BUDGET_EXCEEDED`), auth (401/403 about auth) and gateway
-errors are failures of that agent, not verdicts: report the error.
+A Claude usage-window error on an implementer turn is not a boot failure:
+record it with `--cause quota-exhausted` and use the **Escalation** fallback
+to `builder-fallback` with trigger `quota-fallback`. Other budget (`403 BUDGET_EXCEEDED`), auth (401/403
+about auth) and gateway errors are failures of that agent, not verdicts:
+report the error.
 
 **Error lines.** Report and record an error as one line of at most 200
 characters with a short error class (for example `StateError: report file

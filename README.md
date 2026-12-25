@@ -46,12 +46,18 @@ Design and order of work: ianepreston/nixos#1491.
   agent is a role on a tier: `AGENT_<name>=<role>:<tier>`. The default
   `review` tier runs Claude Sonnet for `critic`; `review-strong` runs Claude
   Opus for `critic-strong` on high-risk routes. `builder-strong` is the
-  builder role on a Claude tier, and `critic-alt` is the critic on
-  `review-alt`, for when the implementer shares the default critic's vendor.
+  builder role on a Claude tier, escalated to for a second fix cycle and the
+  start tier for a task marked `hard` at intake; `builder-fallback` is the
+  builder role on `build-fallback` (Kimi on OpenCode Go), used when a
+  Claude-tier builder dispatch fails on the exhausted usage window.
+  `critic-alt` is the critic on `review-alt` (Moonshot), for when the
+  implementer shares the default critic's vendor; it is excluded for a
+  Kimi-built change.
 - `skills/<name>/`: orchestration skills. `delegate` (one task, one worker),
   `issue-pipeline` (one GitHub issue end to end: intake, worktree, builder,
   checks, deterministic risk route and cross-vendor review, fix cycles,
-  validate, publish) and `factory` (a bounded serial batch of issues looping
+  escalation to `builder-strong` or the quota fallback, validate, publish)
+  and `factory` (a bounded serial batch of issues looping
   over `issue-pipeline`) are bundled into the conductor through the symlinks
   `agents/conductor/skills/<name>`, so a candidate conductor carries its own
   copies.
@@ -90,7 +96,8 @@ Design and order of work: ianepreston/nixos#1491.
   operator-run validation events with role `operator`, command, exit status,
   head SHA and optional note, every dispatched worker session and its run
   record and verdict with its optional `cause` (`boot-failure` for a worker
-  that could not boot; from a report file with `run --from-report` or
+  that could not boot, `quota-exhausted` for an implementer turn that failed
+  on the Claude usage window; from a report file with `run --from-report` or
   `record-turn`, optionally importing its `checks:` lines), escalations
   (also with `dispatch --escalate-*`), shared-hook outcomes, the task's
   share of the conductor session usage (the session snapshot minus its

@@ -292,18 +292,22 @@ class TaskStateTests(unittest.TestCase):
         return process
 
     def full_task(self, validate=True, usage=True):
-        """Every session of a task with one fix cycle and one escalation."""
+        """Every session of a task with two fix cycles and one escalation."""
         self.prelude()
         self.session("implement", "conv_1", "builder", "DONE")
         self.check("implement", 0, head=S1)
         self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S1)
-        self.escalate("blocking-finding")
+        # The first fix cycle stays on the same builder session, no escalation.
+        self.record("conv_1", "builder", "DONE")
+        self.check("implement", 0, head=S2)
+        self.session("review", "conv_7", "critic", "REQUEST_CHANGES", head=S2)
+        self.escalate("second-fix-cycle")
         self.session(
             "implement",
             "conv_3",
             "builder-strong",
             "DONE",
-            escalations="builder -> builder-strong: blocking-finding",
+            escalations="builder -> builder-strong: second-fix-cycle",
         )
         self.check("implement", 0, head=SNAP)
         self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
@@ -337,12 +341,13 @@ class TaskStateTests(unittest.TestCase):
             [
                 ("implement", "DONE"),
                 ("review", "REQUEST_CHANGES"),
+                ("review", "REQUEST_CHANGES"),
                 ("implement", "DONE"),
                 ("review", "APPROVE"),
                 ("validate", "DONE"),
             ],
         )
-        self.assertEqual(len(shown["dispatches"]), 5)
+        self.assertEqual(len(shown["dispatches"]), 6)
         self.assertEqual(shown["base"], {"branch": "main", "sha": BASE})
         self.assertEqual(shown["issue"]["comments"], ["cmt_1"])
         self.assertEqual(
@@ -350,7 +355,7 @@ class TaskStateTests(unittest.TestCase):
             hashlib.sha256(b"Issue title\n\nIssue body\n\nComment cmt_1\n").hexdigest(),
         )
         self.assertEqual(shown["procedures"]["publish"]["repo_commit"], BASE)
-        self.assertEqual(shown["escalations"][0]["trigger"], "blocking-finding")
+        self.assertEqual(shown["escalations"][0]["trigger"], "second-fix-cycle")
         self.assertEqual(shown["head"], {"sha": FINAL, "tree": TREE})
         self.assertTrue(shown["publish"]["tree_match"])
 
@@ -699,23 +704,22 @@ class TaskStateTests(unittest.TestCase):
     # -- dispatch and run records ---------------------------------------------
 
     def test_critics_exact_sequence_is_incomplete(self):
-        """builder, blocking-finding escalation, builder-strong, one critic."""
+        """builder, premature second-fix-cycle escalation, builder-strong, critic."""
         self.prelude()
         self.check("implement", 0)
         self.session("implement", "conv_1", "builder", "DONE")
-        self.escalate("blocking-finding")
+        self.escalate("second-fix-cycle")
         self.session(
             "implement",
             "conv_3",
             "builder-strong",
             "DONE",
-            escalations="builder -> builder-strong: blocking-finding",
+            escalations="builder -> builder-strong: second-fix-cycle",
         )
         self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
         self.finish()
         self.assertIn(
-            "blocking-finding needs a review session dispatched before it "
-            "with verdict REQUEST_CHANGES",
+            "second-fix-cycle needs two fix-cycle triggers",
             self.missing_text(),
         )
 
@@ -940,42 +944,63 @@ class TaskStateTests(unittest.TestCase):
             self.missing_text(),
         )
 
-    def test_check_failing_needs_a_failed_check_before_it(self):
+    def test_second_fix_cycle_with_only_one_failed_check_is_incomplete(self):
         self.prelude()
         self.session("implement", "conv_1", "builder", "DONE")
-        self.check("implement", 0)
-        self.escalate("check-failing")
+        self.check("implement", 1, head=S1)
+        self.escalate("second-fix-cycle")
         self.session(
             "implement",
             "conv_3",
             "builder-strong",
             "DONE",
-            escalations="builder -> builder-strong: check-failing",
+            escalations="builder -> builder-strong: second-fix-cycle",
         )
-        self.check("implement", 1)
+        self.check("implement", 0, head=SNAP)
         self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
         self.finish()
         self.assertIn(
-            "check-failing needs a failed implement check recorded before it",
+            "second-fix-cycle needs two fix-cycle triggers",
             self.missing_text(),
         )
 
-    def test_check_failing_with_a_failed_check_is_complete(self):
-        self.prelude()
-        self.session("implement", "conv_1", "builder", "DONE")
-        self.check("implement", 124)
-        self.escalate("check-failing")
-        self.session(
-            "implement",
-            "conv_3",
-            "builder-strong",
-            "DONE",
-            escalations="builder -> builder-strong: check-failing",
-        )
-        self.check("implement", 0)
-        self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
-        self.finish()
-        self.assert_complete()
+    def test_first_cycle_triggers_are_not_escalation_triggers(self):
+        self.init_task()
+        for trigger in ("blocking-finding", "check-failing", "unknown"):
+            with self.subTest(trigger=trigger):
+                process = self.run_cli(
+                    "escalation",
+                    "--from",
+                    "builder",
+                    "--to",
+                    "builder-strong",
+                    "--trigger",
+                    trigger,
+                    expect=2,
+                )
+                self.assertIn("invalid choice", process.stderr)
+                process = self.run_cli(
+                    "dispatch",
+                    "--session",
+                    "conv_1",
+                    "--agent",
+                    "builder-strong",
+                    "--phase",
+                    "implement",
+                    "--title",
+                    "fix",
+                    "--escalate-from",
+                    "builder",
+                    "--escalate-to",
+                    "builder-strong",
+                    "--trigger",
+                    trigger,
+                    expect=2,
+                )
+                self.assertIn("invalid choice", process.stderr)
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["escalations"], [])
+        self.assertEqual(shown["dispatches"], [])
 
     def record_from_report(
         self, session, agent, report, verdict=None, extra_args=(), expect=0, **block
@@ -1140,10 +1165,214 @@ class TaskStateTests(unittest.TestCase):
         self.check("implement", 0)
         self.session("implement", "conv_1", "builder", "DONE")
         self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S1)
-        self.escalate("blocking-finding")
+        self.escalate("quota-fallback", target="builder-fallback")
         joined = self.missing_text()
-        self.assertIn("no implement session for builder-strong dispatched after it", joined)
+        self.assertIn(
+            "no implement session for builder-fallback dispatched after it", joined
+        )
+        self.assertIn(
+            "is not in a builder-fallback run record's escalations", joined
+        )
+
+    def escalated_dispatch(self, session, source, target, trigger):
+        """Record an escalation and its target's dispatch in one call."""
+        self.run_cli(
+            "dispatch",
+            "--session",
+            session,
+            "--agent",
+            target,
+            "--phase",
+            "implement",
+            "--title",
+            f"implement-{session}",
+            "--escalate-from",
+            source,
+            "--escalate-to",
+            target,
+            "--trigger",
+            trigger,
+        )
+
+    def quota_failed_run(self, session, agent, escalations="none", cause="quota-exhausted"):
+        args = ["run", "--verdict", "BLOCKED", "--input", "-"]
+        if cause is not None:
+            args += ["--cause", cause]
+        self.run_cli(*args, stdin=self.block(session, agent, escalations=escalations))
+
+    def quota_fallback_task(self, failed_cause="quota-exhausted", source="builder-strong"):
+        """Second fix cycle escalates to builder-strong, whose first send fails
+        on the Claude usage window, and builder-fallback takes the cycle."""
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.check("implement", 0, head=S1)
+        self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S1)
+        # The first fix cycle stays on the same builder session.
+        self.record("conv_1", "builder", "DONE")
+        self.check("implement", 0, head=S2)
+        self.session("review", "conv_7", "critic", "REQUEST_CHANGES", head=S2)
+        self.escalated_dispatch(
+            "conv_3", "builder", "builder-strong", "second-fix-cycle"
+        )
+        self.quota_failed_run(
+            "conv_3",
+            "builder-strong",
+            escalations="builder -> builder-strong: second-fix-cycle",
+            cause=failed_cause,
+        )
+        self.escalated_dispatch("conv_5", source, "builder-fallback", "quota-fallback")
+        self.record(
+            "conv_5",
+            "builder-fallback",
+            "DONE",
+            escalations=f"{source} -> builder-fallback: quota-fallback",
+        )
+        self.check("implement", 0, head=SNAP)
+        # builder-strong made no change, so its vendor is not in the implementer
+        # set and the default critic still differs from DeepSeek and Moonshot.
+        self.session("review", "conv_4", "critic", "APPROVE", head=SNAP)
+        self.finish()
+
+    def test_quota_fallback_after_second_fix_cycle_is_complete(self):
+        self.quota_fallback_task()
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(
+            [
+                (item["from"], item["to"], item["trigger"])
+                for item in shown["escalations"]
+            ],
+            [
+                ("builder", "builder-strong", "second-fix-cycle"),
+                ("builder-strong", "builder-fallback", "quota-fallback"),
+            ],
+        )
+        failed = [run for run in shown["runs"] if run.get("cause")]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["verdict"], "BLOCKED")
+        self.assertEqual(failed[0]["cause"], "quota-exhausted")
+        self.assert_complete()
+
+    def test_quota_fallback_needs_a_quota_exhausted_run_of_its_source(self):
+        for failed_cause, source in ((None, "builder-strong"), ("quota-exhausted", "builder")):
+            with self.subTest(cause=failed_cause, source=source):
+                self.root = Path(self.temp.name) / f"tasks-{failed_cause}-{source}"
+                self.quota_fallback_task(failed_cause=failed_cause, source=source)
+                self.assertIn(
+                    f"quota-fallback needs an implement session of {source} "
+                    "dispatched before it with a BLOCKED run record of cause "
+                    "quota-exhausted",
+                    self.missing_text(),
+                )
+
+    def test_quota_fallback_without_the_failed_run_record_is_incomplete(self):
+        self.prelude()
+        self.escalated_dispatch("conv_3", "builder", "builder-strong", "hard-at-intake")
+        self.escalated_dispatch(
+            "conv_5", "builder-strong", "builder-fallback", "quota-fallback"
+        )
+        self.record(
+            "conv_5",
+            "builder-fallback",
+            "DONE",
+            escalations="builder-strong -> builder-fallback: quota-fallback",
+        )
+        joined = self.missing_text()
+        self.assertIn(
+            "run record for dispatched implement session conv_3 (builder-strong)",
+            joined,
+        )
         self.assertIn("is not in a builder-strong run record's escalations", joined)
+        self.assertIn("quota-fallback needs an implement session", joined)
+
+    def test_quota_fallback_after_hard_at_intake_is_complete(self):
+        self.prelude()
+        self.escalated_dispatch("conv_1", "builder", "builder-strong", "hard-at-intake")
+        self.quota_failed_run(
+            "conv_1",
+            "builder-strong",
+            escalations="builder -> builder-strong: hard-at-intake",
+        )
+        self.escalated_dispatch(
+            "conv_3", "builder-strong", "builder-fallback", "quota-fallback"
+        )
+        self.record(
+            "conv_3",
+            "builder-fallback",
+            "DONE",
+            escalations="builder-strong -> builder-fallback: quota-fallback",
+        )
+        self.check("implement", 0, head=SNAP)
+        self.session("review", "conv_4", "critic", "APPROVE", head=SNAP)
+        self.finish()
+        self.assert_complete()
+
+    def test_record_turn_records_a_quota_exhausted_cause(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder-strong", "implement")
+        report = Path(self.temp.name) / "conv_1-report.md"
+        report.write_text(factory_report(verdict="BLOCKED"), encoding="utf-8")
+        self.run_cli(
+            "record-turn",
+            "--report",
+            str(report),
+            "--cause",
+            "quota-exhausted",
+            "--input",
+            "-",
+            stdin=self.block("conv_1", "builder-strong"),
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"][0]["cause"], "quota-exhausted")
+
+    def test_missing_requires_a_trigger_on_every_escalation(self):
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.escalate("quota-fallback", target="builder-fallback")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-fallback",
+            "DONE",
+            escalations="builder -> builder-fallback: quota-fallback",
+        )
+        log = self.root / "owner" / "repo" / TASK / "events.jsonl"
+        events = [
+            json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+        ]
+        for event in events:
+            if event["event"] == "escalation":
+                event.pop("trigger", None)
+        log.write_text(
+            "".join(json.dumps(event) + "\n" for event in events),
+            encoding="utf-8",
+        )
+        self.assertIn("escalation 1 trigger", self.missing_text())
+
+    def test_missing_rejects_an_unknown_escalation_trigger(self):
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.escalate("quota-fallback", target="builder-fallback")
+        self.session(
+            "implement",
+            "conv_3",
+            "builder-fallback",
+            "DONE",
+            escalations="builder -> builder-fallback: quota-fallback",
+        )
+        log = self.root / "owner" / "repo" / TASK / "events.jsonl"
+        events = [
+            json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+        ]
+        for event in events:
+            if event["event"] == "escalation":
+                event["trigger"] = "blocking-finding"
+        log.write_text(
+            "".join(json.dumps(event) + "\n" for event in events),
+            encoding="utf-8",
+        )
+        joined = self.missing_text()
+        self.assertIn("trigger 'blocking-finding' is not one of", joined)
+        self.assertIn("second-fix-cycle, hard-at-intake, quota-fallback", joined)
 
     def test_target_dispatched_before_the_escalation_does_not_count(self):
         self.prelude()
@@ -1183,7 +1412,7 @@ class TaskStateTests(unittest.TestCase):
             "conv_3",
             "builder-strong",
             "DONE",
-            escalations="builder -> builder-strong: blocking-finding",
+            escalations="builder -> builder-strong: quota-fallback",
         )
         joined = self.missing_text()
         self.assertIn("with no escalation record", joined)
@@ -1201,6 +1430,22 @@ class TaskStateTests(unittest.TestCase):
             escalations="builder -> builder-strong: hard-at-intake",
         )
         self.assertNotIn("escalation", self.missing_text())
+
+    def test_escalation_triggers_agree_with_skill_docs(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import task_state
+
+        triggers = ("second-fix-cycle", "hard-at-intake", "quota-fallback")
+        self.assertEqual(tuple(task_state.ESCALATION_TRIGGERS), triggers)
+        kit = SCRIPT.parent.parent
+        for relative in (
+            "skills/issue-pipeline/SKILL.md",
+            "skills/issue-pipeline/references/review.md",
+            "skills/issue-pipeline/references/state.md",
+        ):
+            text = (kit / relative).read_text(encoding="utf-8")
+            for trigger in triggers:
+                self.assertIn(trigger, text, f"{trigger} missing from {relative}")
 
     # -- parsing and other commands ----------------------------------------------
 
@@ -1614,39 +1859,41 @@ class TaskStateTests(unittest.TestCase):
         shown = json.loads(self.run_cli("show").stdout)
         self.assertEqual(shown["checks"], [])
 
-    def test_check_failing_trigger_uses_passed(self):
+    def test_second_fix_cycle_ignores_passing_check_when_exit_matches_expected(self):
         self.prelude()
         self.session("implement", "conv_1", "builder", "DONE")
         self.check("implement", 1, expected=1)
-        self.escalate("check-failing")
+        self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S1)
+        self.escalate("second-fix-cycle")
         self.session(
             "implement",
             "conv_3",
             "builder-strong",
             "DONE",
-            escalations="builder -> builder-strong: check-failing",
+            escalations="builder -> builder-strong: second-fix-cycle",
         )
-        self.check("implement", 0)
+        self.check("implement", 0, head=SNAP)
         self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
         self.finish()
         self.assertIn(
-            "check-failing needs a failed implement check recorded before it",
+            "second-fix-cycle needs two fix-cycle triggers",
             self.missing_text(),
         )
 
-    def test_check_failing_trigger_counts_exit_not_matching_expected(self):
+    def test_second_fix_cycle_counts_failed_check_when_exit_differs_from_expected(self):
         self.prelude()
         self.session("implement", "conv_1", "builder", "DONE")
-        self.check("implement", 1, expected=2)
-        self.escalate("check-failing")
+        self.check("implement", 1, expected=2, head=S1)
+        self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S2)
+        self.escalate("second-fix-cycle")
         self.session(
             "implement",
             "conv_3",
             "builder-strong",
             "DONE",
-            escalations="builder -> builder-strong: check-failing",
+            escalations="builder -> builder-strong: second-fix-cycle",
         )
-        self.check("implement", 0)
+        self.check("implement", 0, head=SNAP)
         self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
         self.finish()
         self.assert_complete()
@@ -1693,15 +1940,16 @@ class TaskStateTests(unittest.TestCase):
             ],
         )
         self.assertNotIn("expected", shown[2])
-        self.escalate("check-failing")
+        self.session("review", "conv_2", "critic", "REQUEST_CHANGES", head=S1)
+        self.escalate("second-fix-cycle")
         self.session(
             "implement",
             "conv_3",
             "builder-strong",
             "DONE",
-            escalations="builder -> builder-strong: check-failing",
+            escalations="builder -> builder-strong: second-fix-cycle",
         )
-        self.check("implement", 0)
+        self.check("implement", 0, head=SNAP)
         self.session("review", "conv_4", "critic-alt", "APPROVE", head=SNAP)
         self.finish()
         self.assert_complete()
@@ -2324,23 +2572,23 @@ class TaskStateTests(unittest.TestCase):
             "--session",
             "conv_3",
             "--agent",
-            "builder-strong",
+            "builder-fallback",
             "--phase",
             "implement",
             "--title",
-            "escalated fix",
+            "quota fallback fix",
             "--escalate-from",
             "builder",
             "--escalate-to",
-            "builder-strong",
+            "builder-fallback",
             "--trigger",
-            "blocking-finding",
+            "quota-fallback",
         )
         self.run_cli("dispatch", *args)
         shown = json.loads(self.run_cli("show").stdout)
         self.assertEqual(shown["events"], ["init", "base", "escalation", "dispatch"])
         self.assertEqual(
-            shown["escalations"][0]["trigger"], "blocking-finding"
+            shown["escalations"][0]["trigger"], "quota-fallback"
         )
         self.assertEqual(shown["dispatches"][0]["session"], "conv_3")
         self.run_cli("dispatch", *args)

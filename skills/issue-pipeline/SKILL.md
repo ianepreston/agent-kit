@@ -175,8 +175,10 @@ never deleted. Before intake, run `task_state show` (exit 2 means no state).
 
 1. Choose the implementer from the roster (`delegate`
    [step 1](../delegate/SKILL.md#1-choose-the-worker)): `builder`, or
-   `builder-strong` when the task was marked `hard` or after an escalation.
-   Use `purpose: implement` on every dispatch.
+   `builder-strong` when the task was marked `hard` at intake or after the
+   `second-fix-cycle` escalation; `builder-fallback` when a Claude-tier
+   implementer dispatch falls back because the usage window is exhausted
+   (step 5). Use `purpose: implement` on every dispatch.
 2. Write the implement packet per
    [`delegate` step 4](../delegate/SKILL.md#4-write-the-packet): worktree
    path relative and absolute, branch, base SHA, frozen acceptance criteria
@@ -213,10 +215,12 @@ never deleted. Before intake, run `task_state show` (exit 2 means no state).
 
    It is idempotent per conversation id, so after a create that errored and
    was found again with `sys_session_list`, running it again is safe. When
-   the session starts an escalation (`builder -> builder-strong`), give the
-   escalation flags to record the escalation immediately before its dispatch
-   in one call (repeating the same call is a no-op); otherwise record
-   `task_state escalation` before the dispatch it causes.
+   the session starts an escalation (`builder -> builder-strong`, or
+   `<quota-failed agent> -> builder-fallback` per step 5), give the
+   escalation flags to record it
+   immediately before its dispatch in one call (repeating the same call is a
+   no-op); otherwise record `task_state escalation` before the dispatch it
+   causes.
 4. For an implement turn, snapshot the task worktree as soon as its report
    is collected, whatever its verdict or checks:
 
@@ -332,15 +336,23 @@ still missing, stop and ask.
    ([publishing](references/publishing.md#open-the-pr),
    [ready-to-merge](../factory/references/ready-to-merge.md)).
 3. Choose the critic whose vendor differs from **every** vendor that has
-   implemented the change so far (after an escalation to `builder-strong`,
-   both implementer vendors count). Start from the roster rows preferred by
-   the route: `critic-strong` for `high`, `critic` for `standard`. If the
-   preferred row's vendor is in the implementer vendor set, choose another
-   row whose vendor differs (for example `critic-alt`) and report that the
-   preferred tier could not be used. If a run record reports a model/harness
-   `mismatch`, its vendor is not established, so stop and ask instead of
-   risking same-vendor review. No differing row: stop and ask. Never review
-   same-vendor, and risk routing never overrides the cross-vendor rule.
+   implemented the change so far. Track the vendor set from the roster row
+   of every implementer session that made a change (`builder`,
+   `builder-strong`, and `builder-fallback` when the Claude-quota fallback
+   ran). A session whose only turns are recorded `BLOCKED` with cause
+   `quota-exhausted` made no change, so its vendor does not join the set
+   (step 5). A Kimi-built change (`builder-fallback`, Moonshot) excludes
+   `critic-alt` (also Moonshot); a change that both a Claude session
+   (`builder-strong`, Anthropic) and `builder-fallback` (Kimi) changed has no
+   differing-vendor critic row, so stop and ask. Start from the
+   roster rows preferred by the route: `critic-strong` for `high`, `critic`
+   for `standard`. If the preferred row's vendor is in the implementer vendor
+   set, choose another row whose vendor differs (for example `critic-alt` for
+   a Claude-implemented change) and report that the preferred tier could not
+   be used. If a run record reports a model/harness `mismatch`, its vendor is
+   not established, so stop and ask instead of risking same-vendor review. No
+   differing row: stop and ask. Never review same-vendor, and risk routing
+   never overrides the cross-vendor rule.
 4. Write the review packet per
    [`delegate` step 4](../delegate/SKILL.md#4-write-the-packet) and
    [review](references/review.md#packet): the review worktree (relative and
@@ -371,21 +383,51 @@ still missing, stop and ask.
 
 ## 5. Fix cycles and escalation
 
-Start on `builder`. Escalate the implementer to `builder-strong`, in a
-**new** session, and record the escalation with its trigger
-([dispatch flags](#3-implement)), on the first of:
-
-- the manifest check still failing after the builder's own fix attempt in
-  its implement turn (`check-failing`);
-- a blocking critic finding (`blocking-finding`);
-- a second fix cycle needed on the worker's own output
-  (`second-fix-cycle`);
-- the user marked the task `hard` at intake (`hard-at-intake`) — this
-  starts on `builder-strong`.
+Start on `builder`. A first manifest check still failing after the builder's
+own fix attempt in its implement turn, or a first blocking critic finding,
+gets one fix cycle on the **same** `builder` session; record no escalation
+for it. Escalate the implementer to `builder-strong`, in a **new** session,
+and record the escalation with trigger `second-fix-cycle`, only when a
+**second** fix cycle is needed on the worker's own output. The total cap
+stays at **two** fix cycles, so a task that escalates uses its last cycle on
+`builder-strong`. `hard-at-intake` is unchanged: a task the user marked
+`hard` at intake starts on `builder-strong` and records that escalation
+(step 3.3).
 
 If already on `builder-strong`, stay on it: there is no further escalation
 target, so make no new escalation record; the earlier escalation and its
 trigger stay recorded.
+
+**Claude-quota fallback.** When a turn of a Claude-tier implementer session
+(`builder-strong`, or `builder` installed on a Claude tier) fails because the
+Claude usage window is exhausted, fall back to `builder-fallback` (Kimi on
+OpenCode Go) instead of retrying or waiting. The failed session was already
+dispatched, and an escalation that started it (`second-fix-cycle` or
+`hard-at-intake`) is already recorded; both stay. Record, in order:
+
+1. The failed session's run: `run --verdict BLOCKED --cause quota-exhausted`
+   with its run block, whose `escalations` lists the escalation that started
+   it (`none` for a `builder` session that started the task). The failed
+   turn made no change.
+2. The fallback: `dispatch --escalate-from <failed agent> --escalate-to
+   builder-fallback --trigger quota-fallback` for a new `builder-fallback`
+   session before its first send, where `<failed agent>` is the roster agent
+   of the quota-failed session (`builder-strong`, or `builder`). The
+   fallback's run block lists `<failed agent> -> builder-fallback:
+   quota-fallback`.
+
+`missing` requires that failed run record and its `escalations` entry, and a
+`quota-fallback` escalation needs an implement session of its `--from` agent
+dispatched before it with a `BLOCKED` run of cause `quota-exhausted`. Send
+`builder-fallback` the packet the failed turn was given; its turn takes the
+failed turn's place, so it does not add a fix cycle. Do not dispatch to the
+quota-failed Claude-tier implementer again in this task. For the critic
+choice (step 4.3), a session that failed on quota before making any change
+adds no vendor to the implementer vendor set; a `builder-strong` session
+that made a change and later failed on quota still counts. Report the quota
+error and the fallback with the escalation in the final report and PR body.
+Other budget, auth and gateway errors are failures of that agent, not this
+fallback: report them per `delegate` step 6.
 
 For each fix turn (check failure or blocking findings):
 
@@ -395,21 +437,26 @@ For each fix turn (check failure or blocking findings):
    critic's blocking findings with their `path:line` evidence. Do not ask
    the implementer to satisfy non-blocking notes. It leaves edits
    uncommitted.
-2. Send it to the same implementer session when the worker is unchanged,
-   or dispatch `builder-strong` in a new session on escalation; wait and
-   collect per `delegate`. Record the escalation and dispatch together in
-   one `dispatch --escalate-from builder --escalate-to builder-strong
-   --trigger <trigger>` call before the new session's first send, and record
-   each turn's run and checks with `record-turn`.
+2. Send it to the same implementer session when the worker is unchanged
+   (the first fix cycle stays on `builder`), or dispatch the escalated
+   implementer (`builder-strong`, or `builder-fallback` after `quota-fallback`)
+   in a new session; wait and collect per `delegate`. Record the escalation
+   and dispatch together in one `dispatch --escalate-from builder
+   --escalate-to builder-strong --trigger second-fix-cycle` call before the
+   new session's first send (for `quota-fallback`, follow the Claude-quota
+   fallback order above), and record each turn's run and checks with
+   `record-turn`.
 3. The worker reruns the manifest check; snapshot and record the fix turn
    per step 3.4, then review again in a new review worktree at that
    snapshot with `review-prep --snapshot <snapshot> --cycle <n>` (delta
    review from cycle 2). Record checks before relying on them.
 
-At most **two** fix cycles per task. After the second fix turn and review,
-if a check is still failing or a blocking finding remains, stop and ask the
-user (report the findings and checks); do not propose or start a third cycle
-unless the user asks. Never loop on a failing check or a blocking finding.
+At most **two** fix cycles per task. A task that escalates has its second and
+last cycle on `builder-strong` (or `builder-fallback` after `quota-fallback`).
+After the second fix turn and review, if a check is still failing or a
+blocking finding remains, stop and ask the user (report the findings and
+checks); do not propose or start a third cycle unless the user asks. Never
+loop on a failing check or a blocking finding.
 
 ## 6. Validate
 
