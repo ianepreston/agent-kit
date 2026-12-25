@@ -244,17 +244,18 @@ check records for the session, applying `--head <snapshot>` to them. It
 creates the session's dispatch when `--session --agent --phase --title` are
 supplied; an existing dispatch must agree with any supplied field, and with
 it already recorded its flags are optional (the session comes from the run
-block). A `--session` must match the run block's session. A malformed or
-inconsistent report is refused with exit 2 and appends nothing. Use `run`
-for a session with no report file or to re-record the same report without
-importing checks again.
+block). A `--session` must match the run block's session.
+`--cause boot-failure` records a boot failure alongside a `BLOCKED` verdict
+and is refused for any other verdict. A malformed or inconsistent report is
+refused with exit 2 and appends nothing. Use `run` for a session with no
+report file or to re-record the same report without importing checks again.
 
 ### `run`
 
 ```sh
 task_state.py run --repo <owner>/<repo> --task <task> \
   --from-report <report-path> [--import-checks [--head <snapshot>]] \
-  --input - <<'EOF'
+  [--cause boot-failure] --input - <<'EOF'
 AGENT-KIT-RUN
 ...
 END-AGENT-KIT-RUN
@@ -275,6 +276,9 @@ for each new report, or recording it again duplicates its checks. Without
 `--from-report`, `--verdict` is required (`APPROVE`, `REQUEST_CHANGES` or
 `BLOCKED` for review; `DONE` or `BLOCKED` for implement or validate); use it
 for a session with no report file, `--verdict BLOCKED`.
+`--cause boot-failure` records a boot failure alongside a `BLOCKED` verdict
+(a cause with any other verdict is refused); `show` exposes each run
+record's `cause`.
 
 The run record fields are all required: `task`, `session`, `agent`,
 `agent-kit`, `intended`, `resolved`, `usage`, `mismatch`, `procedure`,
@@ -387,11 +391,12 @@ task_state.py show --repo <owner>/<repo> --task <task>
 ```
 
 Replays `events.jsonl` into one JSON summary: `base`, `issue`, `inputs`,
-`procedures`, `checks`, `operator_validations`, `runs` (one per session),
-`escalations`, `hooks` (each in order with `step`, `worktree`, `outcome`,
-`changed`), `usage` (latest event with `session`, `baseline`,
-`cumulative`, `total`, `by_model` including `workers`/`conductor`, `notes`),
-`head`, `publish` and `events`. Exits 2 if the task does not exist.
+`procedures`, `checks`, `operator_validations`, `runs` (one per session,
+with `verdict` and `cause`), `escalations`, `hooks` (each in order with
+`step`, `worktree`, `outcome`, `changed`), `usage` (latest event with
+`session`, `baseline`, `cumulative`, `total`, `by_model` including
+`workers`/`conductor`, `notes`), `head`, `publish` and `events`. Exits 2 if
+the task does not exist.
 
 ### `missing`
 
@@ -415,7 +420,8 @@ exist. It checks:
 - at least one check with a command and exit status; every check has an
   exit status or deferral reason;
 - every run record has all `AGENT-KIT-RUN` fields, valid `resolved`,
-  phase, valid verdict for that phase and parseable `escalations`;
+  phase, valid verdict for that phase, parseable `escalations`, and a valid
+  `cause` only when the verdict is `BLOCKED`;
 - every dispatched session has a run record and every run record belongs
   to a dispatched session; at least one `implement` and one `review`
   session; a `validate` session when validate checks exist, and a validate

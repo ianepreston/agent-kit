@@ -753,6 +753,128 @@ class TaskStateTests(unittest.TestCase):
         self.record("conv_1", "builder", "BLOCKED")
         self.record("conv_2", "critic", "BLOCKED")
 
+    def test_run_records_boot_failure_cause_and_show_exposes_it(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        self.run_cli(
+            "run",
+            "--verdict",
+            "BLOCKED",
+            "--cause",
+            "boot-failure",
+            "--input",
+            "-",
+            stdin=self.block("conv_1", "builder"),
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"][0]["verdict"], "BLOCKED")
+        self.assertEqual(shown["runs"][0]["cause"], "boot-failure")
+        events = [
+            json.loads(line)
+            for line in (
+                self.root / "owner" / "repo" / TASK / "events.jsonl"
+            ).read_text(encoding="utf-8").splitlines()
+        ]
+        runs = [event for event in events if event["event"] == "run"]
+        self.assertEqual(runs[-1]["cause"], "boot-failure")
+        process = self.run_cli(
+            "run",
+            "--verdict",
+            "DONE",
+            "--cause",
+            "boot-failure",
+            "--input",
+            "-",
+            stdin=self.block("conv_1", "builder"),
+            expect=2,
+        )
+        self.assertIn("--cause requires a BLOCKED verdict", process.stderr)
+        self.run_cli(
+            "run",
+            "--verdict",
+            "BLOCKED",
+            "--cause",
+            "unknown",
+            "--input",
+            "-",
+            stdin=self.block("conv_1", "builder"),
+            expect=2,
+        )
+        self.assertEqual(
+            json.loads(self.run_cli("show").stdout)["runs"][0]["cause"],
+            "boot-failure",
+        )
+
+    def test_record_turn_records_a_boot_failure_cause(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        report = Path(self.temp.name) / "conv_1-report.md"
+        report.write_text(
+            factory_report(verdict="BLOCKED"), encoding="utf-8"
+        )
+        self.run_cli(
+            "record-turn",
+            "--report",
+            str(report),
+            "--cause",
+            "boot-failure",
+            "--input",
+            "-",
+            stdin=self.block("conv_1", "builder"),
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"][0]["verdict"], "BLOCKED")
+        self.assertEqual(shown["runs"][0]["cause"], "boot-failure")
+
+    def test_missing_flags_a_cause_without_a_blocked_verdict(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        self.run_cli(
+            "run",
+            "--verdict",
+            "BLOCKED",
+            "--cause",
+            "boot-failure",
+            "--input",
+            "-",
+            stdin=self.block("conv_1", "builder"),
+        )
+        log = self.root / "owner" / "repo" / TASK / "events.jsonl"
+        events = [
+            json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+        ]
+        for event in events:
+            if event["event"] == "run":
+                event["verdict"] = "DONE"
+        log.write_text(
+            "".join(json.dumps(event) + "\n" for event in events),
+            encoding="utf-8",
+        )
+        self.assertIn(
+            "run 1 cause boot-failure needs verdict BLOCKED", self.missing_text()
+        )
+
+    def test_reported_errors_are_one_sanitized_line(self):
+        self.init_task()
+        missing = Path(self.temp.name) / "missing-report.md"
+        process = self.run_cli(
+            "run",
+            "--verdict",
+            "DONE",
+            "--from-report",
+            str(missing),
+            "--input",
+            "-",
+            stdin=self.block("conv_1", "builder"),
+            expect=2,
+        )
+        line = process.stderr.strip()
+        self.assertTrue(line.startswith("task_state: StateError: "))
+        self.assertIn("report file not found: <tmp>", line)
+        self.assertNotIn(str(self.temp.name), line)
+        self.assertLessEqual(len(line), 200)
+        self.assertNotIn("\n", line)
+
     def test_dispatch_is_idempotent_per_session(self):
         self.init_task()
         self.dispatch("conv_1", "builder", "implement")

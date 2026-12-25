@@ -27,6 +27,13 @@ in that repo's checkout.
 
 Use the roster's exact agent names and `agent_id`, with any suffix.
 
+**Runtime roster check.** On the first dispatch of a task (or batch), call
+`sys_session_get_info` once and read `configured_harnesses`. A roster row is
+available only when its harness value is exactly `true`; `needs-auth`,
+`binary-missing`, `version-too-low` and any other value mean unavailable.
+Stay silent when every row is ready. When rows are unavailable, tell the
+user only about those unavailable rows and why, and do not dispatch to them.
+
 **Critic vendor.** The critic's vendor must differ from the vendor of the
 model that implemented the change. Find the implementer: a worker you
 dispatched (its session's model), the PR's commit trailers or body
@@ -269,10 +276,23 @@ from `sys_read_inbox`; when it is truncated or missing, read it with
 - **Still missing**: the task failed; say so. Never treat a failed or
   silent worker as "no findings".
 
-Budget (`403 BUDGET_EXCEEDED`), auth (401/403 about auth, `needs-auth`)
-and gateway errors are failures of that agent, not verdicts: report the
-error. For a review, offer the other critic row only if its vendor still
-differs from the implementer.
+**Boot failure vs task failure.** A worker that booted and failed is a
+**task failure**, as today. An inbox `failed` result citing a missing CLI
+(`binary-missing` or a command not found), `needs-auth` or an `ImportError`
+is a **boot failure**: the worker never booted. Mark that roster row
+unavailable for the rest of the task or batch and never re-dispatch to it.
+Record the turn with `run --verdict BLOCKED --cause boot-failure`, or
+`record-turn --cause boot-failure` with the report's `BLOCKED` verdict. For
+a review, offer the other critic row only if its vendor still differs from
+the implementer; when no differing-vendor row remains, say so and stop.
+
+Budget (`403 BUDGET_EXCEEDED`), auth (401/403 about auth) and gateway
+errors are failures of that agent, not verdicts: report the error.
+
+**Error lines.** Report and record an error as one line of at most 200
+characters with a short error class (for example `StateError: report file
+not found: ~/x`): replace home paths with `~` and temp paths with `<tmp>`,
+and never include tokens, keys or account ids.
 
 ## 7. Record what it ran on
 

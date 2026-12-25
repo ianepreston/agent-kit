@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import error_text  # noqa: E402
 import task_state  # noqa: E402
 
 DEFAULT_ROOT = task_state.DEFAULT_ROOT
@@ -498,10 +499,10 @@ def main(argv=None):
     try:
         return args.handler(args)
     except CommandFailed as error:
-        print(f"pipeline: {error}", file=sys.stderr)
+        print(error_text.error_line(error, prefix="pipeline"), file=sys.stderr)
         return error.returncode if error.returncode else 1
     except (PipelineError, task_state.StateError, OSError) as error:
-        print(f"pipeline: {error}", file=sys.stderr)
+        print(error_text.error_line(error, prefix="pipeline"), file=sys.stderr)
         return 2
 
 

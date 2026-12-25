@@ -184,6 +184,12 @@ class PipelineTests(unittest.TestCase):
         )
         self.assertIn("warm-up command failed", process.stderr)
         self.assertIn("boom", process.stderr)
+        line = process.stderr.strip()
+        self.assertTrue(line.startswith("pipeline: CommandFailed: "))
+        self.assertIn("<tmp>", line)
+        self.assertNotIn(self.temp.name, line)
+        self.assertLessEqual(len(line), 200)
+        self.assertNotIn("\n", line)
         self.assertEqual(self.show()["hooks"], [])
 
     def test_warm_up_without_task_state_just_prints_the_outcome(self):

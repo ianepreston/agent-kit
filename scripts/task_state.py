@@ -22,6 +22,8 @@ import sys
 import time
 from pathlib import Path
 
+import error_text
+
 KIT = Path(__file__).resolve().parent.parent
 DEFAULT_ROOT = KIT / "state" / "tasks"
 
@@ -50,6 +52,7 @@ RUN_KEYS = (
 )
 PHASES = ("implement", "review", "validate", "publish")
 RUN_PHASES = ("implement", "review", "validate")
+RUN_CAUSES = ("boot-failure",)
 # FACTORY-REPORT verdicts per role (skills/delegate/references/report.md).
 VERDICTS = {
     "implement": ("DONE", "BLOCKED"),
@@ -239,6 +242,7 @@ def replay(events, repo, task):
             )
             fields["phase"] = dispatch["phase"] if dispatch else event.get("phase")
             fields["verdict"] = event.get("verdict")
+            fields["cause"] = event.get("cause")
             fields["recorded_at"] = event["at"]
             fields["first_seq"] = seq
             fields["last_seq"] = seq
@@ -975,7 +979,8 @@ def session_baseline(repo_directory, session, current, notes):
         except StateError as error:
             notes.append(
                 f"task log {path.name} is unreadable and was not searched for "
-                f"an earlier snapshot of session {session}: {error}"
+                f"an earlier snapshot of session {session}: "
+                + error_text.error_line(error)
             )
             continue
         for event in events:
@@ -1056,6 +1061,16 @@ def missing_fields(directory, summary):
             missing.append(f"run {index} phase (implement, review or validate)")
         elif run.get("verdict") not in VERDICTS[run["phase"]]:
             missing.append(f"run {index} verdict from the worker's FACTORY-REPORT")
+        cause = run.get("cause")
+        if cause is not None:
+            if cause not in RUN_CAUSES:
+                missing.append(
+                    f"run {index} cause must be one of {', '.join(RUN_CAUSES)}"
+                )
+            elif run.get("verdict") != "BLOCKED":
+                missing.append(
+                    f"run {index} cause {cause} needs verdict BLOCKED"
+                )
         entries = parse_escalations(run.get("escalations"))
         if entries is None:
             missing.append(
@@ -1716,6 +1731,14 @@ def resolve_run(args, events, fields, dispatch=None):
             f"--verdict for a {dispatch['phase']} session must be one of "
             + ", ".join(allowed)
         )
+    cause = getattr(args, "cause", None)
+    if cause is not None:
+        if cause not in RUN_CAUSES:
+            raise StateError(
+                "--cause must be one of " + ", ".join(RUN_CAUSES)
+            )
+        if verdict != "BLOCKED":
+            raise StateError("--cause requires a BLOCKED verdict")
     head = check_sha(args.head, "--head", full=False) if args.head is not None else None
     check_events = []
     if args.import_checks:
@@ -1737,16 +1760,17 @@ def resolve_run(args, events, fields, dispatch=None):
             if head:
                 event["head"] = head
             check_events.append(event)
-    return dispatch, report, verdict, head, check_events
+    return dispatch, report, verdict, cause, head, check_events
 
 
-def append_run(directory, fields, dispatch, verdict, check_events):
+def append_run(directory, fields, dispatch, verdict, check_events, cause=None):
     append_event(
         directory,
         {
             "event": "run",
             "phase": dispatch["phase"],
             "verdict": verdict,
+            "cause": cause,
             "fields": fields,
         },
     )
@@ -1802,12 +1826,12 @@ def cmd_record_turn(args):
                 + ", ".join(missing)
             )
         dispatch = make_dispatch(session, args.agent, args.phase, args.title)
-    dispatch, report, verdict, head, check_events = resolve_run(
+    dispatch, report, verdict, cause, head, check_events = resolve_run(
         args, events, fields, dispatch
     )
     if existing_dispatch(events, dispatch) is None:
         append_event(directory, dispatch)
-    append_run(directory, fields, dispatch, verdict, check_events)
+    append_run(directory, fields, dispatch, verdict, check_events, cause)
     return 0
 
 
@@ -1815,8 +1839,10 @@ def cmd_run(args):
     directory = task_dir(args.root, args.repo, args.task)
     events = read_events(directory)
     fields = parse_run_request(args)
-    dispatch, report, verdict, head, check_events = resolve_run(args, events, fields)
-    append_run(directory, fields, dispatch, verdict, check_events)
+    dispatch, report, verdict, cause, head, check_events = resolve_run(
+        args, events, fields
+    )
+    append_run(directory, fields, dispatch, verdict, check_events, cause)
     return 0
 
 
@@ -2158,6 +2184,11 @@ def build_parser():
         "--verdict",
         help="must agree with the report's verdict when given",
     )
+    p.add_argument(
+        "--cause",
+        choices=RUN_CAUSES,
+        help="cause of a BLOCKED verdict (for example boot-failure)",
+    )
     p.set_defaults(handler=cmd_record_turn)
 
     p = task_parser(sub, "run", "record one worker session's AGENT-KIT-RUN block")
@@ -2182,6 +2213,11 @@ def build_parser():
     p.add_argument(
         "--head",
         help="snapshot head SHA for checks imported with --import-checks",
+    )
+    p.add_argument(
+        "--cause",
+        choices=RUN_CAUSES,
+        help="cause of a BLOCKED verdict (for example boot-failure)",
     )
     p.set_defaults(handler=cmd_run)
 
@@ -2255,10 +2291,10 @@ def main(argv=None):
     try:
         return args.handler(args)
     except StateError as error:
-        print(f"task_state: {error}", file=sys.stderr)
+        print(error_text.error_line(error, prefix="task_state"), file=sys.stderr)
         return 2
     except OSError as error:
-        print(f"task_state: {error}", file=sys.stderr)
+        print(error_text.error_line(error, prefix="task_state"), file=sys.stderr)
         return 2
 
 

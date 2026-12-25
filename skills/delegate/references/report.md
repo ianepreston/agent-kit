@@ -64,6 +64,23 @@ blocker. The conductor reads the full report file only when the verdict is
 not `DONE` or `APPROVE`, or when it needs a finding's details for a fix
 packet.
 
+## Error lines
+
+Error text in a report, final message, run record or task state is one line
+of at most 200 characters with a short error class (for example
+`StateError: report file not found: ~/x`). Replace home paths with `~` and
+temp paths with `<tmp>`, and never include tokens, keys or account ids. The
+scripts' `error_text.py` helper does this for errors they report or record.
+
+## Boot failures
+
+An inbox `failed` result citing a missing CLI, `needs-auth` or an
+`ImportError` is a boot failure, not a worker verdict
+([delegate step 6](../SKILL.md#6-collect-the-report)). Record it in task
+state with `task_state.py run --verdict BLOCKED --cause boot-failure` or
+`record-turn --cause boot-failure`; `cause` is not part of the
+`AGENT-KIT-RUN` block.
+
 ## FACTORY-REPORT
 
 Every worker's report file ends with this block as its last lines. A grader
