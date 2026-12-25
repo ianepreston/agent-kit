@@ -124,4 +124,29 @@ if not isinstance(dev.get("apply_to_check"), bool):
 
 if "validation_host" in manifest:
     fail("validation_host must be omitted: validation is local only")
+
+claims = manifest.get("claims")
+if claims is not None:
+    if not isinstance(claims, dict):
+        fail(f"claims must be a mapping, got {claims!r}")
+    build = claims.get("build")
+    if build is not None:
+        if not isinstance(build, dict):
+            fail(f"claims.build must be a mapping, got {build!r}")
+        unknown = sorted(set(build) - {"commands", "exclude"})
+        if unknown:
+            fail("claims.build has unknown key(s): " + ", ".join(unknown))
+        if "commands" not in build:
+            fail("claims.build needs commands")
+        for field in ("commands", "exclude"):
+            if field not in build:
+                continue
+            values = build[field]
+            if not isinstance(values, list) or not all(
+                isinstance(value, str) and value.strip() for value in values
+            ):
+                fail(
+                    f"claims.build.{field} must be a list of non-empty strings, "
+                    f"got {values!r}"
+                )
 PY

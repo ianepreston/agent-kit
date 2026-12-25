@@ -10,7 +10,7 @@ reconciliation. Batch state commands and their refusals are in
 | status | meaning | how it is entered | resume |
 |---|---|---|---|
 | `queued` | planned, not claimed | `init` | `claim` when the active issue is released |
-| `running` | claimed and active; the only issue that occupies the serial slot | `claim`, `resume` of an issue stopped while `running` | drive `issue-pipeline`; it must reach `stop` or `publish` |
+| `running` | claimed and active; occupies one child-cap lane | `claim` when a lane and any recorded pair allow it, `resume` of an issue stopped while `running` | drive `issue-pipeline`; it must reach `stop` or `publish` |
 | `awaiting_decision` | stopped for a material user decision | `stop --status awaiting_decision` | `resume` after the user answers |
 | `awaiting_manual` | stopped for an operator action, access, grant or manual command | `stop --status awaiting_manual` | `resume` after the operator's result is observed and recorded |
 | `blocked` | cannot proceed (failed/degraded validation, cap reached, missing precondition) | `stop --status blocked` | `resume` after the recorded blocker is resolved |
@@ -26,8 +26,9 @@ at the published head"). Do not write a vague condition such as "retry later".
 `batch_state.py resume` restores the status the issue had when it stopped
 (`running` or `published`, recorded on the stop as `from`). It refuses an
 issue that is not stopped, an issue with no recorded condition (including a
-log missing it), and resuming an issue stopped while `running` while another
-issue is `running`.
+log missing it), and resuming an issue stopped while `running` when the child
+cap is reached or it is not paired with every other running issue. A paired
+issue may resume beside its paired issue within the child cap.
 
 ## Decision packets
 
@@ -65,9 +66,11 @@ inference.
    the role `operator`, command, real exit status, head SHA and optional note;
    put no personal data in the note.
 3. Check `stopped_from` in `batch_state.py show`. If it is `running` and
-   another issue is `running`, wait for that issue to finish; do not resume in
-   parallel (the batch is serial). An issue stopped while `published` does not
-   occupy the serial slot and can be resumed while another issue runs.
+   another issue is `running` without a recorded pair and room under the
+   child cap, wait for that issue to finish; do not resume in parallel unless
+   the pair was recorded at intake and the child cap allows it. An issue
+   stopped while `published` does not occupy a child-cap lane and can be
+   resumed while another issue runs.
 4. Record `batch_state.py resume --issue <N>` only after the condition is met.
    It restores the pre-stop status and keeps the condition as
    `last_resume_condition`.
@@ -96,6 +99,13 @@ worker turn, and PR states may have changed while the batch was idle.
 2. Record the takeover before any other batch transition:
    `batch_state.py takeover --session <your conversation_id> --note "<why>"`.
    It refuses the same session; later events record the new supervisor.
+   Takeover preserves every active `build` and `validation` slot claim with
+   its original `claimed_by`. Inspect `show`'s `slots` and `slot_history`;
+   release them only by the rules in [queue](queue.md#slots-build-claim-and-validation)
+   and [validation](validation.md#release-rule): build after runtime or report
+   evidence the command exited, validation only by
+   `--operator-confirmed` after a takeover (never by age). If the old
+   supervisor may still be dispatching, stop and ask.
 3. Reconcile every issue that has a published PR with `gh` before resuming
    work:
 

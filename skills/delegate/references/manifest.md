@@ -11,15 +11,15 @@ on top of older code without touching agent-kit.
 needs `grants`, `check`, `dev_environment`, `validation_host` and
 `phases.publish`; it reads the optional `risk` section through
 `scripts/risk_route.py`. `factory` also reads `readiness`, `repo`,
-`publish.account`, `labels.operator_required` and `preflight`;
-`issue-pipeline` run on its own does not apply those five. A version 1
+`publish.account`, `labels.operator_required`, `preflight` and
+`claims.build`; `issue-pipeline` run on its own does not apply those six. A version 1
 manifest (only `version: 1`, `agents_md`, `phases`) still works with
 `delegate`; `issue-pipeline` asks the user when a v1 manifest lacks a field it
 needs instead of guessing. In a v2 manifest, omitting `dev_environment` means
 plain `git commit` and omitting `validation_host` means the repo has no dev
 validation host; a missing phase means no procedure, so the conductor asks.
-The `factory` and `risk` fields are optional v2 fields; omitting one keeps its
-stated default, and no `version` bump is needed.
+The `factory`, `risk` and `claims` fields are optional v2 fields; omitting one
+keeps its stated default, and no `version` bump is needed.
 
 Readers ignore fields they do not know.
 
@@ -45,6 +45,14 @@ publish:                         # optional: publication identity
 labels:                          # optional: intake label policy
   operator_required: <label>     # intake skips issues carrying this label
 preflight: <read-only command>   # optional: host preflight before live validation
+claims:                          # optional: factory command claims
+  build:                         # the one build slot covers these commands
+    commands:                    # shell-style globs on the bare command string
+      - "nix build*"
+      - "make build*"
+    exclude:                     # cheap checks excluded even when matched
+      - "git diff --check*"
+      - "shellcheck *"
 readiness:                       # optional: ready-to-merge conditions
   generators:                    # commands that regenerate checked-in files
     - <command>
@@ -144,11 +152,39 @@ risk:                            # optional: review-routing rules
 - `labels.operator_required`: optional label name. `factory` intake skips
   issues carrying it; never pick one at random or ignore the label.
 - `preflight`: optional read-only host preflight command for `validation_host`.
-  When validation activates or deploys to `validation_host`, `factory` puts it
-  in the validate packet as the required first step; the worker runs it before
+  Before each live validation run, not once per batch, `factory` puts it in
+  the validate packet as the required first step; the worker runs it before
   any activation and reports its exit status, and a non-zero exit (or no
-  report of it) stops the issue before publication. It must not modify the
-  host.
+  report of it) stops the issue before publication. The report must be
+  current for that live run and snapshot; an earlier report is not reused. It
+  must not modify the host.
+- `claims.build`: optional mapping that tells `factory` which commands need
+  the one `build` slot across a batch
+  ([build claim](../factory/references/build-claim.md)). `commands` is a
+  required list of shell-style glob patterns matched against the bare command
+  string (outer whitespace trimmed, inner whitespace kept):
+  `*` matches any characters including spaces and slashes, `?` one
+  character, and `[seq]` a character set (`fnmatchcase`). Before matching, the
+  allowed leading wrappers are stripped from the exact command passed to
+  `build-grant --command`: one `cd <dir> &&`, then a `timeout <seconds> `
+  wrapper and, when the manifest sets `dev_environment.command_prefix`, that
+  exact prefix followed by whitespace, in either order. Write each pattern
+  for one simple command: a compound command is split at its shell operators
+  and is covered when any part is, and each covered part is granted alone
+  ([grantable form](../factory/references/build-claim.md#compound-commands-and-the-grantable-form)).
+  The grant states both the bare matched
+  `command` and the exact wrapped `run` string the worker may run; wrappers
+  other than these are part of the bare command and normally do not match.
+  `exclude` is an optional list of the same globs for cheap checks excluded
+  even when a `commands` pattern matches; a match there wins over `commands`
+  for that simple command.
+  Thus `nix build*` covers `nix build .#x`, `timeout 600 nix build .#x` and,
+  with `command_prefix: "nix develop -c"`, `nix develop -c timeout 600 nix
+  build .#x`, without agent-kit knowing what nix is. Omitting `claims`, or
+  having no `build` mapping, covers no commands. The script
+  `scripts/build_claim.py` parses and checks this field, and
+  `batch_state.py build-grant` refuses any command outside it. Unknown keys
+  inside `claims.build` and an absent `commands` list are invalid.
 - An eval can supply a different manifest and procedure files on top of
   older code; nothing in agent-kit hardcodes a repo's paths, commands, host
   or grants.

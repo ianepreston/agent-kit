@@ -61,7 +61,11 @@ All five must hold at the published head before the issue is marked `done`.
    rule to the diff from the base to the published head to select the checks a
    diff affects, and run those check commands at the published head worktree
    (each in the foreground, recording its real exit status). All must exit 0.
-   If the manifest declares no `readiness.affected_checks` rule, the manifest
+   Any selected command covered by the manifest's `claims.build` runs under
+   the batch's one `build` slot: claim it for the issue, obtain
+   `batch_state.py build-grant` for that exact run command, and release it only
+   after exit per [build claim](build-claim.md). If the manifest declares no
+   `readiness.affected_checks` rule, the manifest
    `check` at the reviewed tree is the check; record that absence as a
    qualifier. Record condition `affected` with the selected commands and exit
    statuses in `--detail`:

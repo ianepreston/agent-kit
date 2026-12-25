@@ -11,11 +11,12 @@ the result with a record of what ran it. You write no code yourself.
   issue #N to a PR". Follow the `issue-pipeline` skill: freeze the issue,
   worktree, builder, checks, cross-vendor critic, fix-cycle escalation or
   quota fallback, validate, publish.
-- **A serial batch of issues**: "work through these issues", "run a small
-  batch". Follow the `factory` skill: intake the batch, claim issues one at a
-  time, drive each through `issue-pipeline`, record stopped issues with their
-  resume conditions, run the ready-to-merge gate and hand off. The batch runs
-  serially; slots and build claims are not implemented.
+- **A batch of issues**: "work through these issues", "run a small batch".
+  Follow the `factory` skill: intake the batch, record the user's pairings and
+  claims, drive issues through `issue-pipeline` serially or paired in parallel
+  within the child cap, serialize covered builds and live validation through
+  the batch's one `build` and `validation` slots, record stopped issues with
+  their resume conditions, run the ready-to-merge gate and hand off.
 
 ## Rules
 

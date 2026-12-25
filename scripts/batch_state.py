@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Record and inspect a serial factory batch in an append-only log.
+"""Record and inspect a factory batch in an append-only log.
 
 State lives under <agent-kit>/state/batches/<owner>/<repo>/<batch>/:
 
   events.jsonl   append-only events, one JSON object per line
 
 Commands: init, claim, stop, resume, publish, done, skip, takeover, pr-state,
-evidence, ready, usage, show, missing. See skills/factory/references/queue.md.
+evidence, ready, usage, slot-claim, slot-release, build-grant, show, missing.
+See skills/factory/references/queue.md.
 """
 
 import argparse
@@ -18,6 +19,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_claim  # noqa: E402
 import error_text  # noqa: E402
 from task_state import (  # noqa: E402
     StateError as UsageStateError,
@@ -49,6 +51,7 @@ STATUSES = (
     "skipped",
 )
 PR_STATES = ("open", "merged", "closed")
+SLOTS = ("build", "validation")
 DEFAULT_READY_CONDITIONS = ("ci", "generated", "affected")
 BACKUP_VERIFICATION_LABEL = "backup-verification"
 BACKUP_VERIFICATION_NOTE = (
@@ -128,6 +131,8 @@ def replay(events, repo, batch):
         "repo": repo,
         "batch": batch,
         "cap": None,
+        "child_cap": None,
+        "pairs": [],
         "issue_order": [],
         "issues": {},
         "supervisor": None,
@@ -135,6 +140,9 @@ def replay(events, repo, batch):
         "pr_states": [],
         "evidence": [],
         "usage": None,
+        "slots": {"build": None, "validation": None},
+        "slot_history": [],
+        "build_grants": [],
         "events": [],
     }
     for seq, event in enumerate(events):
@@ -142,6 +150,12 @@ def replay(events, repo, batch):
         summary["events"].append(kind)
         if kind == "init":
             summary["cap"] = event.get("cap")
+            summary["child_cap"] = event.get("child_cap", 1)
+            summary["pairs"] = [
+                [int(pair[0]), int(pair[1])]
+                for pair in event.get("pairs", [])
+                if isinstance(pair, (list, tuple)) and len(pair) == 2
+            ]
             summary["supervisor"] = event.get("supervisor")
             for number in event.get("issues", []):
                 summary["issue_order"].append(number)
@@ -247,6 +261,50 @@ def replay(events, repo, batch):
             if "qualifier" in event:
                 item["qualifier"] = event["qualifier"]
             summary["evidence"].append(item)
+        elif kind in ("slot-claim", "slot-release"):
+            slot = event.get("slot")
+            if slot in summary["slots"]:
+                item = {
+                    "seq": seq,
+                    "at": event["at"],
+                    "event": kind,
+                    "slot": slot,
+                    "issue": event.get("issue"),
+                    "session": event.get("session"),
+                }
+                if kind == "slot-claim":
+                    if "note" in event:
+                        item["note"] = event["note"]
+                    summary["slots"][slot] = {
+                        "slot": slot,
+                        "issue": event.get("issue"),
+                        "claimed_by": event.get("session"),
+                        "claimed_at": event["at"],
+                    }
+                    if "note" in event:
+                        summary["slots"][slot]["note"] = event["note"]
+                else:
+                    for key in ("mode", "evidence"):
+                        if key in event:
+                            item[key] = event[key]
+                    summary["slots"][slot] = None
+                summary["slot_history"].append(item)
+        elif kind == "build-grant":
+            item = {
+                "seq": seq,
+                "at": event["at"],
+                "issue": event.get("issue"),
+                "command": event.get("command"),
+                "run": event.get("run"),
+                "matched": event.get("matched"),
+                "session": event.get("session"),
+            }
+            for key in ("cwd", "timeout", "prefix"):
+                if key in event:
+                    item[key] = event[key]
+            if "note" in event:
+                item["note"] = event["note"]
+            summary["build_grants"].append(item)
         elif kind == "usage":
             item = {
                 "total": event.get("total"),
@@ -272,13 +330,41 @@ def get_issue(summary, number):
     return rec
 
 
-def running_other(summary, number):
-    for other in summary["issue_order"]:
-        if other == number:
-            continue
-        rec = summary["issues"][str(other)]
-        if rec["status"] == "running":
-            return other
+def running_issues(summary, number):
+    return [
+        other
+        for other in summary["issue_order"]
+        if other != number
+        and summary["issues"][str(other)]["status"] == "running"
+    ]
+
+
+def is_paired(summary, first, second):
+    wanted = sorted((first, second))
+    return any(sorted(pair) == wanted for pair in summary.get("pairs", []))
+
+
+def parallel_blocker(summary, number):
+    """Why issue `number` may not become running beside the current ones."""
+    running = running_issues(summary, number)
+    if not running:
+        return None
+    cap = summary.get("child_cap") or 1
+    if len(running) >= cap:
+        if cap == 1:
+            return f"issue {running[0]} is already running; this batch runs serially"
+        return (
+            f"issue {running[0]} is already running; child cap {cap} reached "
+            f"({len(running)} running)"
+        )
+    unpaired = [other for other in running if not is_paired(summary, number, other)]
+    if unpaired:
+        others = ", ".join(str(other) for other in unpaired)
+        return (
+            f"issue {running[0]} is already running and issue {number} is not "
+            f"paired with issue {others}; record a pair at intake to run them "
+            "in parallel"
+        )
     return None
 
 
@@ -408,6 +494,13 @@ def missing_gaps(summary):
                 gaps.append(f"issue {number} skipped without a reason")
         else:
             gaps.append(f"issue {number} has unknown status {status}")
+    for slot in SLOTS:
+        held = summary.get("slots", {}).get(slot)
+        if held:
+            gaps.append(
+                f"{slot} slot is held for issue {held.get('issue')} "
+                f"by {held.get('claimed_by')}"
+            )
     seen = set()
     unique = []
     for gap in gaps:
@@ -415,6 +508,23 @@ def missing_gaps(summary):
             seen.add(gap)
             unique.append(gap)
     return unique
+
+
+def parse_pair(raw, issues):
+    parts = raw.split(",")
+    if len(parts) != 2:
+        raise BatchError(f"--pair must be <issue>,<issue>, got {raw!r}")
+    try:
+        first, second = (int(part.strip()) for part in parts)
+    except ValueError:
+        raise BatchError(f"--pair must be <issue>,<issue>, got {raw!r}")
+    if first <= 0 or second <= 0:
+        raise BatchError("--pair issues must be positive integers")
+    if first == second:
+        raise BatchError(f"--pair needs two different issues, got {raw!r}")
+    if first not in issues or second not in issues:
+        raise BatchError(f"--pair {first},{second} names an issue not in the batch")
+    return sorted((first, second))
 
 
 def cmd_init(args):
@@ -433,6 +543,21 @@ def cmd_init(args):
         raise BatchError(
             f"batch has {len(args.issues)} issues, more than its cap {args.cap}"
         )
+    issue_set = set(args.issues)
+    pairs = []
+    for raw in args.pair:
+        pair = parse_pair(raw, issue_set)
+        if pair in pairs:
+            raise BatchError(f"duplicate --pair {pair[0]},{pair[1]}")
+        pairs.append(pair)
+    if args.child_cap is None:
+        child_cap = 2 if pairs else 1
+    else:
+        child_cap = args.child_cap
+    if child_cap <= 0:
+        raise BatchError("--child-cap must be a positive integer")
+    if pairs and child_cap < 2:
+        raise BatchError("--pair needs --child-cap of at least 2")
     supervisor = check_session(args.supervisor, "--supervisor")
     directory.mkdir(parents=True, exist_ok=True)
     append_event(
@@ -443,6 +568,8 @@ def cmd_init(args):
             "batch": args.batch,
             "issues": list(args.issues),
             "cap": args.cap,
+            "child_cap": child_cap,
+            "pairs": pairs,
             "supervisor": supervisor,
         },
     )
@@ -460,11 +587,9 @@ def cmd_claim(args):
         )
     if not TASK_RE.fullmatch(args.task):
         raise BatchError(f"bad --task {args.task!r}")
-    other = running_other(summary, args.issue)
-    if other is not None:
-        raise BatchError(
-            f"issue {other} is already running; this batch runs serially"
-        )
+    blocker = parallel_blocker(summary, args.issue)
+    if blocker is not None:
+        raise BatchError(blocker)
     if summary["supervisor"] is None:
         raise BatchError("batch has no supervisor session; record a takeover")
     append_event(
@@ -527,11 +652,9 @@ def cmd_resume(args):
             "recorded published head; refusing to resume"
         )
     if restored == "running":
-        other = running_other(summary, args.issue)
-        if other is not None:
-            raise BatchError(
-                f"issue {other} is already running; this batch runs serially"
-            )
+        blocker = parallel_blocker(summary, args.issue)
+        if blocker is not None:
+            raise BatchError(blocker)
     if summary["supervisor"] is None:
         raise BatchError("batch has no supervisor session; record a takeover")
     append_event(
@@ -687,6 +810,153 @@ def cmd_evidence(args):
     if args.qualifier is not None:
         event["qualifier"] = check_text(args.qualifier, "--qualifier")
     append_event(directory, event)
+    return 0
+
+
+def cmd_slot_claim(args):
+    directory, summary = load_summary(args)
+    rec = get_issue(summary, args.issue)
+    if rec.get("claim") is None or rec["status"] in ("queued", "done", "skipped"):
+        raise BatchError(
+            f"issue {args.issue} is {rec['status']}; claim the issue before "
+            f"claiming the {args.slot} slot"
+        )
+    existing = summary["slots"].get(args.slot)
+    if existing is not None:
+        raise BatchError(
+            f"{args.slot} slot is already held for issue {existing['issue']} "
+            f"by {existing['claimed_by']}"
+        )
+    if summary["supervisor"] is None:
+        raise BatchError("batch has no supervisor session; record a takeover")
+    event = {
+        "event": "slot-claim",
+        "slot": args.slot,
+        "issue": args.issue,
+        "session": summary["supervisor"],
+    }
+    if args.note is not None:
+        event["note"] = check_text(args.note, "--note")
+    append_event(directory, event)
+    return 0
+
+
+def cmd_slot_release(args):
+    directory, summary = load_summary(args)
+    slot = args.slot
+    existing = summary["slots"].get(slot)
+    if existing is None:
+        raise BatchError(f"{slot} slot is not held")
+    if args.issue is not None and args.issue != existing["issue"]:
+        raise BatchError(
+            f"{slot} slot is held for issue {existing['issue']}, not {args.issue}"
+        )
+    evidence = check_text(args.evidence, "--evidence")
+    if summary["supervisor"] is None:
+        raise BatchError("batch has no supervisor session; record a takeover")
+    if slot == "validation":
+        if args.evidence_passed == args.operator_confirmed:
+            raise BatchError(
+                "releasing the validation slot needs exactly one of "
+                "--evidence-passed or --operator-confirmed"
+            )
+        if args.evidence_passed and existing["claimed_by"] != summary["supervisor"]:
+            raise BatchError(
+                f"validation was claimed by {existing['claimed_by']}; after a "
+                "takeover only --operator-confirmed can release it"
+            )
+        mode = (
+            "same-supervisor-evidence"
+            if args.evidence_passed
+            else "operator-confirmed"
+        )
+    else:
+        if args.evidence_passed or args.operator_confirmed:
+            raise BatchError(
+                "--evidence-passed and --operator-confirmed are only for the "
+                "validation slot"
+            )
+        mode = "command-exited"
+    append_event(
+        directory,
+        {
+            "event": "slot-release",
+            "slot": slot,
+            "issue": existing["issue"],
+            "session": summary["supervisor"],
+            "mode": mode,
+            "evidence": evidence,
+        },
+    )
+    return 0
+
+
+def cmd_build_grant(args):
+    directory, summary = load_summary(args)
+    get_issue(summary, args.issue)
+    slot = summary["slots"].get("build")
+    if slot is None:
+        raise BatchError(
+            "build slot is not held; claim it before granting a build command"
+        )
+    if slot["issue"] != args.issue:
+        raise BatchError(
+            f"build slot is held for issue {slot['issue']}, not {args.issue}"
+        )
+    if summary["supervisor"] is None:
+        raise BatchError("batch has no supervisor session; record a takeover")
+    if slot["claimed_by"] != summary["supervisor"]:
+        raise BatchError(
+            f"build slot is held by {slot['claimed_by']}; current supervisor "
+            f"{summary['supervisor']} must release and reclaim it before granting"
+        )
+    try:
+        config = build_claim.parse_build_claim_config(
+            build_claim.load_manifest(args.manifest)
+        )
+        result = build_claim.check_command(config, args.command)
+    except build_claim.BuildClaimError as error:
+        raise BatchError(str(error))
+    if not result["covered"]:
+        if result["excluded_by"]:
+            reason = f"excluded by {result['excluded_by']}"
+        else:
+            reason = "not matched by claims.build"
+        raise BatchError(
+            f"command is not covered by claims.build ({reason}): "
+            f"{result['run']}"
+        )
+    if not result["grantable"]:
+        raise BatchError(
+            f"covered but not grantable as written: {result['refusal']}: "
+            + " ; ".join(result["covered_parts"])
+        )
+    event = {
+        "event": "build-grant",
+        "issue": args.issue,
+        "command": result["command"],
+        "run": result["run"],
+        "matched": result["matched"],
+        "session": summary["supervisor"],
+    }
+    for key in ("cwd", "timeout", "prefix"):
+        if result.get(key) is not None:
+            event[key] = result[key]
+    if args.note is not None:
+        event["note"] = check_text(args.note, "--note")
+    append_event(directory, event)
+    grant = {
+        "issue": args.issue,
+        "slot": "build",
+        "command": result["command"],
+        "run": result["run"],
+        "matched": result["matched"],
+        "granted_by": summary["supervisor"],
+    }
+    for key in ("cwd", "timeout", "prefix"):
+        if result.get(key) is not None:
+            grant[key] = result[key]
+    print(json.dumps(grant, indent=2))
     return 0
 
 
@@ -884,6 +1154,19 @@ def build_parser():
     p = parser_for(sub, "init", "initialize a batch from its plan")
     p.add_argument("--cap", type=int, required=True, help="batch issue cap")
     p.add_argument(
+        "--child-cap",
+        type=int,
+        default=None,
+        help="max issues running at once (default: 2 with --pair, else 1)",
+    )
+    p.add_argument(
+        "--pair",
+        action="append",
+        default=[],
+        metavar="A,B",
+        help="issue pair the user allows to run in parallel (repeat)",
+    )
+    p.add_argument(
         "--issue",
         dest="issues",
         type=int,
@@ -898,6 +1181,45 @@ def build_parser():
     p.add_argument("--issue", type=int, required=True)
     p.add_argument("--task", required=True, help="issue-pipeline task name")
     p.set_defaults(handler=cmd_claim)
+
+    p = parser_for(sub, "slot-claim", "claim the one build or validation slot")
+    p.add_argument("--slot", required=True, choices=SLOTS)
+    p.add_argument("--issue", type=int, required=True)
+    p.add_argument("--note")
+    p.set_defaults(handler=cmd_slot_claim)
+
+    p = parser_for(sub, "slot-release", "release a held slot under its rule")
+    p.add_argument("--slot", required=True, choices=SLOTS)
+    p.add_argument("--issue", type=int)
+    p.add_argument(
+        "--evidence",
+        required=True,
+        help="what confirms the release rule was met",
+    )
+    p.add_argument(
+        "--evidence-passed",
+        action="store_true",
+        dest="evidence_passed",
+        help="validation ran under this same supervisor and passed",
+    )
+    p.add_argument(
+        "--operator-confirmed",
+        action="store_true",
+        dest="operator_confirmed",
+        help="user or operator confirmed the validation host is safe to reuse",
+    )
+    p.set_defaults(handler=cmd_slot_release)
+
+    p = parser_for(
+        sub,
+        "build-grant",
+        "grant one command covered by claims.build under the build slot",
+    )
+    p.add_argument("--issue", type=int, required=True)
+    p.add_argument("--manifest", required=True, help="manifest path or - for stdin")
+    p.add_argument("--command", required=True, help="exact command string")
+    p.add_argument("--note")
+    p.set_defaults(handler=cmd_build_grant)
 
     p = parser_for(sub, "stop", "stop an issue with a recorded resume condition")
     p.add_argument("--issue", type=int, required=True)

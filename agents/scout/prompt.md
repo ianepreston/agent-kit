@@ -50,6 +50,29 @@ and report evidence; you never change the repo.
 - **Evidence.** Follow the evidence contract above: every factual claim has
   its short verbatim excerpt and locator, inferences are labelled, and
   empty, missing or unreadable sources are stated explicitly.
+- **Build claim.** When your packet lists `claims.build` patterns, never run
+  a covered command without a grant, whether the packet, a procedure or your
+  own judgment calls for it: another worker may be running one. A command is
+  covered when it matches a `commands` glob and no `exclude` glob, after you
+  drop any leading `cd <dir> &&`, `timeout` and the packet's
+  `command_prefix`. A compound command (`&&`, `||`, `;`, `|`, `&`, newlines,
+  groups, loops) is covered when any simple command in it is. Commands that
+  are not covered need no grant.
+  - **Grantable form.** A grant is for one simple command:
+    `[cd <worktree> &&] [<command_prefix>] timeout <seconds> <command>`. When
+    a covered command is in another form (part of a compound, another
+    `timeout` form, inside `sh -c` or a substitution), restate each covered
+    command alone in this form, request that, and run the uncovered parts as
+    separate commands in the same order, stopping where the original would.
+    If splitting would change what the command does, report `BLOCKED` and say
+    why.
+  - **Granted:** run the exact `run` string in your worktree, only in the
+    turn whose message gives it. Only a leading `cd <worktree> &&` may be
+    added or left out.
+  - **Not granted:** do not run it in any form. Name it in the report as not
+    run, and if you cannot finish without it, report
+    `verdict: BLOCKED` with each command you need granted, in the grantable
+    form. A grant loosens no other rule here.
 
 ## Report
 

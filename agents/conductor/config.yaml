@@ -1,9 +1,9 @@
 spec_version: 1
 name: ${AK_NAME}
 description: >-
-  agent-kit conductor: delegates one task, one issue end to end, or a serial
-  batch of issues to agent-kit workers and publishes their results; writes no
-  code. ${AK_RECORD}
+  agent-kit conductor: delegates one task, one issue end to end, or a batch of
+  issues (serial or user-paired parallel) to agent-kit workers and publishes
+  their results; writes no code. ${AK_RECORD}
 
 # Harness, model and effort come from tiers.env through `install`; nothing
 # here names a model. model and reasoning_effort sit on executor itself:

@@ -58,10 +58,13 @@ class BatchStateTests(unittest.TestCase):
 
     # -- helpers ------------------------------------------------------------
 
-    def init_batch(self, issues=(1, 2), cap=2, supervisor="conv_1", expect=0):
+    def init_batch(
+        self, issues=(1, 2), cap=2, supervisor="conv_1", extra=(), expect=0
+    ):
         args = ["--cap", str(cap)]
         for issue in issues:
             args.extend(["--issue", str(issue)])
+        args.extend(extra)
         args.extend(["--supervisor", supervisor])
         return self.run_cli("init", *args, expect=expect)
 
@@ -176,6 +179,48 @@ class BatchStateTests(unittest.TestCase):
         self.pr_state(issue, "open", head)
         for condition in ("ci", "generated", "affected"):
             self.evidence(issue, condition, "pass", f"{condition} OK", head=head)
+
+    def slot_claim(self, slot, issue, note=None, expect=0):
+        args = ["--slot", slot, "--issue", str(issue)]
+        if note is not None:
+            args.extend(["--note", note])
+        return self.run_cli("slot-claim", *args, expect=expect)
+
+    def slot_release(
+        self,
+        slot,
+        issue=None,
+        evidence="confirmed",
+        evidence_passed=False,
+        operator_confirmed=False,
+        expect=0,
+    ):
+        args = ["--slot", slot, "--evidence", evidence]
+        if issue is not None:
+            args.extend(["--issue", str(issue)])
+        if evidence_passed:
+            args.append("--evidence-passed")
+        if operator_confirmed:
+            args.append("--operator-confirmed")
+        return self.run_cli("slot-release", *args, expect=expect)
+
+    def write_manifest(self, text):
+        path = Path(self.temp.name) / "factory.yaml"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def build_grant(self, issue, manifest, command, note=None, expect=0):
+        args = [
+            "--issue",
+            str(issue),
+            "--manifest",
+            str(manifest),
+            "--command",
+            command,
+        ]
+        if note is not None:
+            args.extend(["--note", note])
+        return self.run_cli("build-grant", *args, expect=expect)
 
     # -- init and state storage --------------------------------------------
 
@@ -507,6 +552,456 @@ class BatchStateTests(unittest.TestCase):
         self.assertEqual(self.show()["issues"]["1"]["claimed_by"], "conv_2")
         self.takeover("conv_1")
         self.assertEqual(self.show()["supervisor"], "conv_1")
+
+    # -- pairing, slots and build grants -----------------------------------
+
+    def test_init_records_child_cap_and_pairs_and_refuses_bad_pairs(self):
+        self.init_batch(
+            issues=(1, 2, 3),
+            cap=3,
+            extra=["--pair", "1,2", "--pair", "2,3", "--child-cap", "3"],
+        )
+        shown = self.show()
+        self.assertEqual(shown["pairs"], [[1, 2], [2, 3]])
+        self.assertEqual(shown["child_cap"], 3)
+        self.assertEqual(shown["slots"], {"build": None, "validation": None})
+
+        self.run_cli(
+            "init",
+            "--cap",
+            "2",
+            "--issue",
+            "1",
+            "--issue",
+            "2",
+            "--pair",
+            "1,2",
+            "--supervisor",
+            "conv_1",
+            batch="default-child-cap",
+            expect=0,
+        )
+        shown = json.loads(
+            self.run_cli("show", batch="default-child-cap").stdout
+        )
+        self.assertEqual(shown["child_cap"], 2)
+        self.assertEqual(shown["pairs"], [[1, 2]])
+
+        bad = [
+            ("self", ["--pair", "1,1"]),
+            ("unknown", ["--pair", "1,9"]),
+            ("malformed", ["--pair", "1"]),
+            ("duplicate", ["--pair", "1,2", "--pair", "1,2"]),
+            ("zero-cap", ["--pair", "1,2", "--child-cap", "0"]),
+            ("pair-low-cap", ["--pair", "1,2", "--child-cap", "1"]),
+        ]
+        for batch, extra in bad:
+            with self.subTest(batch=batch):
+                self.run_cli(
+                    "init",
+                    "--cap",
+                    "2",
+                    "--issue",
+                    "1",
+                    "--issue",
+                    "2",
+                    *extra,
+                    "--supervisor",
+                    "conv_1",
+                    batch=batch,
+                    expect=2,
+                )
+
+    def test_unpaired_second_claim_is_refused_unless_pair_recorded(self):
+        self.init_batch(issues=(1, 2, 3), cap=3, extra=["--child-cap", "2"])
+        self.claim(1)
+        process = self.claim(2, expect=2)
+        self.assertIn("already running", process.stderr)
+        self.assertIn("not paired", process.stderr)
+        self.claim(3, expect=2)
+        shown = self.show()
+        self.assertEqual(shown["issues"]["1"]["status"], "running")
+        self.assertEqual(shown["issues"]["2"]["status"], "queued")
+
+    def test_pair_allows_parallel_claims_within_child_cap(self):
+        self.init_batch(issues=(1, 2, 3), cap=3, extra=["--pair", "1,2"])
+        self.claim(1)
+        self.claim(2)
+        shown = self.show()
+        self.assertEqual(shown["issues"]["1"]["status"], "running")
+        self.assertEqual(shown["issues"]["2"]["status"], "running")
+        process = self.claim(3, expect=2)
+        self.assertIn("child cap 2", process.stderr)
+
+    def test_resume_of_running_issue_obeys_pairing_and_child_cap(self):
+        self.init_batch(issues=(1, 2), cap=2)
+        self.claim(1)
+        self.stop(1, condition="user picks X")
+        self.claim(2)
+        process = self.resume(1, expect=2)
+        self.assertIn("already running", process.stderr)
+
+        # A separate batch exercises paired resume.
+        self.run_cli(
+            "init",
+            "--cap",
+            "2",
+            "--issue",
+            "1",
+            "--issue",
+            "2",
+            "--pair",
+            "1,2",
+            "--supervisor",
+            "conv_1",
+            batch="paired-resume",
+            expect=0,
+        )
+        self.run_cli(
+            "claim",
+            "--issue",
+            "1",
+            "--task",
+            "issue-1",
+            batch="paired-resume",
+            expect=0,
+        )
+        self.run_cli(
+            "stop",
+            "--issue",
+            "1",
+            "--status",
+            "awaiting_decision",
+            "--resume-condition",
+            "user picks X",
+            batch="paired-resume",
+            expect=0,
+        )
+        self.run_cli(
+            "claim",
+            "--issue",
+            "2",
+            "--task",
+            "issue-2",
+            batch="paired-resume",
+            expect=0,
+        )
+        self.run_cli("resume", "--issue", "1", batch="paired-resume", expect=0)
+        paired = json.loads(
+            self.run_cli("show", batch="paired-resume").stdout
+        )
+        self.assertEqual(paired["issues"]["1"]["status"], "running")
+        self.assertEqual(paired["issues"]["2"]["status"], "running")
+
+    def test_slots_are_one_each_and_serialize_validation_across_parallel_issues(
+        self,
+    ):
+        self.init_batch(issues=(1, 2), cap=2, extra=["--pair", "1,2"])
+        self.claim(1)
+        self.claim(2)
+        self.slot_claim("validation", 1, note="validate driver and observation")
+        process = self.slot_claim("validation", 2, expect=2)
+        self.assertIn("already held for issue 1", process.stderr)
+        self.slot_claim("build", 2, note="build command")
+        process = self.slot_claim("build", 1, expect=2)
+        self.assertIn("already held for issue 2", process.stderr)
+
+        self.slot_release("build", 2, evidence="build exited 0")
+        self.slot_claim("build", 1, note="build command")
+        self.slot_release(
+            "validation",
+            1,
+            evidence="driver and observation passed",
+            evidence_passed=True,
+        )
+        self.slot_claim("validation", 2, note="validate driver and observation")
+        self.slot_release(
+            "validation",
+            2,
+            evidence="driver and observation passed",
+            evidence_passed=True,
+        )
+        self.slot_release("build", 1, evidence="build exited 0")
+        shown = self.show()
+        self.assertEqual(shown["slots"], {"build": None, "validation": None})
+        history = shown["slot_history"]
+        self.assertEqual(
+            [(item["event"], item["slot"], item["issue"]) for item in history],
+            [
+                ("slot-claim", "validation", 1),
+                ("slot-claim", "build", 2),
+                ("slot-release", "build", 2),
+                ("slot-claim", "build", 1),
+                ("slot-release", "validation", 1),
+                ("slot-claim", "validation", 2),
+                ("slot-release", "validation", 2),
+                ("slot-release", "build", 1),
+            ],
+        )
+        validation_events = [
+            (item["event"], item["issue"])
+            for item in history
+            if item["slot"] == "validation"
+        ]
+        self.assertEqual(
+            validation_events,
+            [
+                ("slot-claim", 1),
+                ("slot-release", 1),
+                ("slot-claim", 2),
+                ("slot-release", 2),
+            ],
+        )
+
+    def test_slot_claim_and_release_validation_rules(self):
+        self.init_batch()
+        self.slot_claim("build", 1, expect=2)
+        self.claim(1)
+        self.slot_claim("validation", 1, note="driver")
+        process = self.slot_claim("validation", 1, expect=2)
+        self.assertIn("already held", process.stderr)
+        self.slot_claim("build", 1, note="build command")
+        self.run_cli(
+            "slot-release",
+            "--slot",
+            "build",
+            "--evidence",
+            "   ",
+            expect=2,
+        )
+        self.slot_release("build", evidence_passed=True, expect=2)
+        self.slot_release(
+            "validation",
+            evidence="passed",
+            evidence_passed=True,
+            operator_confirmed=True,
+            expect=2,
+        )
+        process = self.slot_release(
+            "validation", evidence="hold", expect=2
+        )
+        self.assertIn("exactly one", process.stderr)
+        self.slot_release("build", evidence="command exited")
+        process = self.slot_release("build", evidence="again", expect=2)
+        self.assertIn("not held", process.stderr)
+        self.slot_release(
+            "validation",
+            evidence="checks and observation passed",
+            evidence_passed=True,
+        )
+        self.assertEqual(
+            self.show()["slots"], {"build": None, "validation": None}
+        )
+
+    def test_slots_survive_takeover_with_stricter_validation_release(self):
+        self.init_batch()
+        self.claim(1)
+        self.slot_claim("validation", 1, note="driver and observation")
+        self.slot_claim("build", 1, note="build command")
+        self.takeover("conv_2", note="new supervisor")
+        shown = self.show()
+        self.assertEqual(shown["slots"]["validation"]["claimed_by"], "conv_1")
+        self.assertEqual(shown["slots"]["build"]["claimed_by"], "conv_1")
+        process = self.slot_release(
+            "validation",
+            1,
+            evidence="driver passed",
+            evidence_passed=True,
+            expect=2,
+        )
+        self.assertIn("after a takeover only --operator-confirmed", process.stderr)
+        self.slot_release(
+            "validation",
+            1,
+            evidence="operator confirms host safe",
+            operator_confirmed=True,
+        )
+        self.slot_release("build", 1, evidence="child terminated, build exited")
+        self.assertEqual(
+            self.show()["slots"], {"build": None, "validation": None}
+        )
+
+    def test_slot_claim_is_never_cleared_by_age(self):
+        self.init_batch()
+        self.claim(1)
+        path = self.root / "owner" / "repo" / BATCH / "events.jsonl"
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "at": "2000-01-01T00:00:00Z",
+                        "event": "slot-claim",
+                        "slot": "build",
+                        "issue": 1,
+                        "session": "conv_1",
+                    }
+                )
+                + "\n"
+            )
+        shown = self.show()
+        self.assertEqual(shown["slots"]["build"]["issue"], 1)
+        joined = self.missing_text()
+        self.assertIn("build slot is held for issue 1", joined)
+        self.slot_release("build", evidence="confirmed exited")
+
+    def test_build_grant_requires_held_slot_and_refuses_uncovered_commands(self):
+        manifest = self.write_manifest(
+            """\
+version: 2
+claims:
+  build:
+    commands:
+      - "nix build*"
+      - "task check*"
+    exclude:
+      - "task check:quick*"
+      - "git diff --check*"
+"""
+        )
+        self.init_batch()
+        self.claim(1)
+        process = self.build_grant(1, manifest, "nix build .#x", expect=2)
+        self.assertIn("build slot is not held", process.stderr)
+        self.slot_claim("build", 1, note="nix build .#x")
+        process = self.build_grant(1, manifest, "nix build .#x --no-link")
+        grant = json.loads(process.stdout)
+        self.assertEqual(grant["issue"], 1)
+        self.assertEqual(grant["slot"], "build")
+        self.assertEqual(grant["command"], "nix build .#x --no-link")
+        self.assertEqual(grant["matched"], "nix build*")
+        self.assertEqual(grant["granted_by"], "conv_1")
+        process = self.build_grant(
+            1, manifest, "  task check  ", note="cheap check family"
+        )
+        self.assertEqual(json.loads(process.stdout)["command"], "task check")
+        process = self.build_grant(1, manifest, "task check:quick", expect=2)
+        self.assertIn("excluded by task check:quick*", process.stderr)
+        process = self.build_grant(1, manifest, "git diff --check", expect=2)
+        self.assertIn("excluded by git diff --check*", process.stderr)
+        process = self.build_grant(1, manifest, "nix flake check", expect=2)
+        self.assertIn("not matched by claims.build", process.stderr)
+        process = self.build_grant(1, manifest, "echo hi", expect=2)
+        self.assertIn("not matched by claims.build", process.stderr)
+        shown = self.show()
+        self.assertEqual(len(shown["build_grants"]), 2)
+        self.assertEqual(shown["build_grants"][0]["matched"], "nix build*")
+        self.assertEqual(shown["events"].count("build-grant"), 2)
+
+    def test_build_grant_accepts_wrapped_commands_and_states_exact_run(self):
+        manifest = self.write_manifest(
+            """\
+version: 2
+dev_environment:
+  command_prefix: nix develop -c
+  apply_to_check: true
+claims:
+  build:
+    commands: ["nix build*"]
+"""
+        )
+        self.init_batch()
+        self.claim(1)
+        self.slot_claim("build", 1, note="wrapped build")
+        command = "nix develop -c timeout 600 nix build .#check"
+        process = self.build_grant(1, manifest, command)
+        grant = json.loads(process.stdout)
+        self.assertEqual(grant["command"], "nix build .#check")
+        self.assertEqual(grant["run"], command)
+        self.assertEqual(grant["matched"], "nix build*")
+        self.assertEqual(grant["timeout"], 600)
+        self.assertEqual(grant["prefix"], "nix develop -c")
+        process = self.build_grant(1, manifest, "timeout 600 nix build .#other")
+        grant = json.loads(process.stdout)
+        self.assertEqual(grant["command"], "nix build .#other")
+        self.assertEqual(grant["run"], "timeout 600 nix build .#other")
+        self.assertEqual(grant["timeout"], 600)
+        self.assertIsNone(grant.get("prefix"))
+        shown = self.show()
+        self.assertEqual(
+            shown["build_grants"][0]["run"], command
+        )
+        self.assertEqual(shown["build_grants"][0]["timeout"], 600)
+        self.assertEqual(
+            shown["build_grants"][0]["prefix"], "nix develop -c"
+        )
+        process = self.build_grant(
+            1, manifest, "nix develop -c git diff --check", expect=2
+        )
+        self.assertIn("not matched by claims.build", process.stderr)
+
+    def test_build_grant_accepts_cd_and_names_the_parts_of_a_compound(self):
+        manifest = self.write_manifest(
+            """\
+version: 2
+claims:
+  build:
+    commands: ["nix build*"]
+    exclude: ["shellcheck *"]
+"""
+        )
+        self.init_batch()
+        self.claim(1)
+        self.slot_claim("build", 1, note="worktree build")
+        command = "cd .worktrees/issue-1 && timeout 600 nix build .#x"
+        grant = json.loads(self.build_grant(1, manifest, command).stdout)
+        self.assertEqual(grant["command"], "nix build .#x")
+        self.assertEqual(grant["run"], command)
+        self.assertEqual(grant["cwd"], ".worktrees/issue-1")
+        self.assertEqual(grant["timeout"], 600)
+        process = self.build_grant(
+            1, manifest, "shellcheck a && nix build .#y", expect=2
+        )
+        self.assertIn("request each covered part alone", process.stderr)
+        self.assertIn("nix build .#y", process.stderr)
+        process = self.build_grant(
+            1, manifest, "timeout 10m nix build .#y", expect=2
+        )
+        self.assertIn("timeout <seconds>", process.stderr)
+        process = self.build_grant(
+            1, manifest, "cd w && shellcheck a", expect=2
+        )
+        self.assertIn("excluded by shellcheck *", process.stderr)
+        shown = self.show()
+        self.assertEqual(len(shown["build_grants"]), 1)
+        self.assertEqual(
+            shown["build_grants"][0]["cwd"], ".worktrees/issue-1"
+        )
+        self.build_grant(1, manifest, "timeout 600 nix build .#y")
+
+    def test_build_grant_checks_slot_issue_and_current_supervisor(self):
+        manifest = self.write_manifest(
+            """\
+version: 2
+claims:
+  build:
+    commands: ["nix build*"]
+"""
+        )
+        self.init_batch(issues=(1, 2), cap=2, extra=["--pair", "1,2"])
+        self.claim(1)
+        self.claim(2)
+        self.slot_claim("build", 2, note="build for 2")
+        process = self.build_grant(1, manifest, "nix build .#a", expect=2)
+        self.assertIn("held for issue 2", process.stderr)
+        self.build_grant(2, manifest, "nix build .#a")
+        self.takeover("conv_2", note="takeover")
+        process = self.build_grant(2, manifest, "nix build .#a", expect=2)
+        self.assertIn("held by conv_1", process.stderr)
+        self.slot_release("build", 2, evidence="old child stopped; build exited")
+        self.slot_claim("build", 2, note="build for 2")
+        self.build_grant(2, manifest, "nix build .#a")
+
+    def test_missing_reports_held_slot_claims(self):
+        self.init_batch()
+        self.claim(1)
+        self.slot_claim("validation", 1, note="driver")
+        joined = self.missing_text()
+        self.assertIn("validation slot is held for issue 1", joined)
+        self.slot_release(
+            "validation", evidence="passed", evidence_passed=True
+        )
+        joined = self.missing_text()
+        self.assertNotIn("validation slot is held", joined)
 
     # -- publish, done, skip -----------------------------------------------
 

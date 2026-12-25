@@ -1,6 +1,6 @@
 # Batch queue and state (`scripts/batch_state.py`)
 
-The conductor records a serial factory batch in agent-kit's checkout, outside
+The conductor records a factory batch in agent-kit's checkout, outside
 the target repo and its worktree:
 
 ```text
@@ -31,6 +31,7 @@ it.
 ```sh
 batch_state.py init --repo <owner>/<repo> --batch <batch> \
   --cap <max-issues> --issue <N1> --issue <N2> ... \
+  [--child-cap <max-running>] [--pair <A>,<B>]... \
   --supervisor <supervisor-session>
 ```
 
@@ -38,10 +39,20 @@ batch_state.py init --repo <owner>/<repo> --batch <batch> \
   integers, unique and no more than `--cap` issues long.
 - `--cap` is the batch cap: a positive integer bounding the planned issue list.
   There is no command to add an issue later; a larger batch is a new batch.
+- `--child-cap` is the child cap: the maximum number of issues `running` at
+  once. It defaults to 1, or to 2 when at least one `--pair` is given; an
+  explicit value must be a positive integer and at least 2 when pairs are
+  named.
+- `--pair` records one pair of planned issues the user named to run in
+  parallel; repeat it for more pairs. Each side must be a planned issue, the
+  pair must be two different issues, and duplicate pairs are refused. Pairing
+  is recorded only at intake: `claim` and `resume` allow a second running
+  issue only when it is paired with every other running issue and the child
+  cap is not exceeded. The state log never invents a pair.
 - `--supervisor` is the current supervisor conversation id (one word).
 - `init` refuses an already initialized batch, a missing issue list, duplicate
-  or non-positive issue numbers, a non-positive cap, a list longer than the
-  cap and a bad repo/batch/session name.
+  or non-positive issue numbers, a non-positive cap or child cap, a list
+  longer than the cap, bad pairs and a bad repo/batch/session name.
 
 A batch's issues have statuses `queued`, `running`, `awaiting_decision`,
 `awaiting_manual`, `blocked`, `published`, `done` and `skipped`. Only `done`
@@ -63,17 +74,77 @@ batch_state.py claim --issue <N> --task <task>
 - an already claimed issue (any status other than `queued`, including
   `skipped`);
 - a skipped issue;
-- a claim while another issue is `running` (the batch is serial: at most one
-  `running` issue at a time);
+- a claim while the child cap is reached, or while another issue is `running`
+  and the new issue is not paired with every running issue. With the default
+  child cap 1 the batch is serial: at most one `running` issue at a time. With
+  recorded pairs and a child cap of 2 or more, paired issues run in parallel
+  up to the cap;
 - a bad `--task` name.
 
-The batch cap bounds the plan; claims are bounded by the planned issues. There
-are no worker tokens, slots or build claims in this state.
+The batch cap bounds the plan; claims are bounded by the planned issues and
+the child cap. Slots and build grants are separate claims below.
+
+## Slots, build claim and validation
+
+Besides issue claims, the batch has exactly one `build` slot and one
+`validation` slot, recorded as append-only `slot-claim` and `slot-release`
+events and exposed as `slots` and `slot_history` by `show`. A slot is held
+for one claimed issue by the supervisor that claimed it, across worker
+sessions and supervisor restarts. Slots are not reentrant and are never
+released by age.
+
+```sh
+batch_state.py slot-claim --slot build|validation --issue <N> \
+  [--note "<what the slot is for>"]
+batch_state.py slot-release --slot build|validation --issue <N> \
+  --evidence "<what confirms the release rule>" \
+  (--evidence-passed | --operator-confirmed | nothing for build)
+batch_state.py build-grant --issue <N> --manifest <path> \
+  --command "<exact run command with allowed wrappers>"
+```
+
+- `slot-claim` refuses an issue that is not claimed, an unclaimed/queued/done/
+  skipped issue, and a slot already held by any issue or supervisor.
+- `build` is the one expensive-command slot across the batch; only the current
+  supervisor claims and releases it. `build-grant` requires the build slot
+  held for that issue by the current supervisor, reads the manifest's
+  `claims.build` globs and excludes, strips allowed leading `cd <dir> &&`,
+  `timeout <seconds>` and `dev_environment.command_prefix` wrappers to match
+  the bare command, records a `build-grant` event with the bare `command`, exact `run`
+  string, wrappers and matched pattern, and exits 2 without recording when the
+  bare command is outside `claims.build` or excluded, or is covered but not in
+  the one-command
+  [grantable form](build-claim.md#compound-commands-and-the-grantable-form).
+  `slot-release --slot build` needs non-empty `--evidence` that the command
+  exited and records `mode: command-exited`; after a takeover the current
+  supervisor may release it only on that evidence (for example runtime
+  termination or a report), never by age.
+- `validation` serializes live validation across the batch: hold it through
+  the validate driver and its observation period ([validation](validation.md)).
+  `slot-release --slot validation` needs exactly one of:
+  `--evidence-passed`, allowed only to the same supervisor that claimed it,
+  for evidence that the required checks and observation passed; or
+  `--operator-confirmed`, allowed to any current supervisor, when the user or
+  operator confirmed the host is safe to reuse. A supervisor that took over
+  cannot use `--evidence-passed` for the previous holder's claim.
+- `show` lists active slots under `slots` (`build` and `validation`, each
+  `null` or `{slot, issue, claimed_by, claimed_at, note?}`) and every slot
+  event in `slot_history`; `missing` reports any still-held slot as a gap.
+
+`build-grant` is the covered-command grant: its printed JSON names the issue,
+the bare matched `command`, its proposed exact `run` string with any cd,
+timeout or prefix wrappers, and the matching pattern for the packet of a worker
+dispatched under the claim. That exact `run` string is the only covered
+command the worker may run, while the claim is held; a covered variant or
+different wrapper needs its own grant, and a worker without a grant runs no
+covered command ([build claim](build-claim.md#in-every-packet)). Commands
+outside `claims.build` need no grant, and `build-grant` refuses them.
 
 ## Status transitions
 
-`running` is the only status that occupies the serial active slot. Releasing
-it lets the loop claim the next queued issue.
+A `running` issue occupies one of the child-cap lanes (one lane by default;
+paired issues may occupy up to the child cap). Releasing a lane lets the loop
+claim the next queued issue, or a paired issue within the cap.
 
 ### stop
 
@@ -101,11 +172,12 @@ condition. Resume restores the pre-stop status recorded on the stop and
 records it on the resume event (`status`):
 
 - An issue stopped while `running` becomes `running` again. This resume is
-  refused while another issue is `running`.
+  refused while the child cap is reached or it is not paired with every other
+  running issue.
 - An issue stopped while `published` becomes `published` again, with its PR
   URL and published head unchanged, so it returns to the ready-to-merge gate
   (`pr-state`, `evidence`, `ready`, `done`) without republishing. It does not
-  occupy the serial active slot, so this resume is allowed while another issue
+  occupy a child-cap lane, so this resume is allowed while another issue
   is `running`. It is refused if the log has no published head for the issue.
 
 The condition used is kept as `last_resume_condition`.
@@ -226,13 +298,14 @@ batch_state.py show --repo <owner>/<repo> --batch <batch>
 ```
 
 Replays `events.jsonl` into one JSON summary: `state_dir`, `repo`, `batch`,
-`cap`, `issue_order`, `issues` (per issue: `status`, `claim`, `task`,
-`claimed_by`, `claimed_at`, `resume_condition`, `last_resume_condition`,
-`stopped_from`, `pr`, `published_head`, `done_note`, `skip_reason` and related fields),
-`supervisor`, `takeovers`, `pr_states`, `evidence`, `usage` (the latest usage
-event with `total`, `by_model` including `workers` and `conductor`, and
-`notes`) and the list of event types seen. Exits 2 if the batch does not
-exist.
+`cap`, `child_cap`, `pairs`, `issue_order`, `issues` (per issue: `status`,
+`claim`, `task`, `claimed_by`, `claimed_at`, `resume_condition`,
+`last_resume_condition`, `stopped_from`, `pr`, `published_head`, `done_note`,
+`skip_reason` and related fields), `supervisor`, `takeovers`, `pr_states`,
+`evidence`, `slots` (current `build`/`validation` holders or `null`),
+`slot_history`, `build_grants`, `usage` (the latest usage event with `total`,
+`by_model` including `workers` and `conductor`, and `notes`) and the list of
+event types seen. Exits 2 if the batch does not exist.
 
 ## `missing`
 
@@ -263,4 +336,5 @@ not exist or its log is corrupt. It reports:
   required conditions, prefixed `ready-to-merge:`);
 - a `published` or `done` issue missing its recorded PR URL or published head,
   and a `done` issue with no publication record;
-- a `skipped` issue with no reason.
+- a `skipped` issue with no reason;
+- any `build` or `validation` slot still held, with its issue and holder.

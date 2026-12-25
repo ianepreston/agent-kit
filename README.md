@@ -57,22 +57,27 @@ Design and order of work: ianepreston/nixos#1491.
   `issue-pipeline` (one GitHub issue end to end: intake, worktree, builder,
   checks, deterministic risk route and cross-vendor review, fix cycles,
   escalation to `builder-strong` or the quota fallback, validate, publish)
-  and `factory` (a bounded serial batch of issues looping
-  over `issue-pipeline`) are bundled into the conductor through the symlinks
-  `agents/conductor/skills/<name>`, so a candidate conductor carries its own
-  copies.
+  and `factory` (a bounded batch of issues looping over `issue-pipeline`,
+  serial by default or with user-paired parallel issues, with one `build` and
+  one `validation` slot across the batch) are bundled into the conductor
+  through the symlinks `agents/conductor/skills/<name>`, so a candidate
+  conductor carries its own copies.
 - `skills/delegate/references/manifest.md`: schema version 2 of a repo's
   `.agents/factory.yaml`: phase procedures (including `publish`), the
   check command and timeout, the dev-environment prefix for commits,
   the validation host, a `grants` pointer into `AGENTS.md`, the optional
   `risk` routing rules for security and backup changes, and optional fields
-  `readiness`, `repo`, `publish.account`, `labels.operator_required` and
-  `preflight` for `factory`. Version 1 manifests still work for `delegate`.
+  `readiness`, `repo`, `publish.account`, `labels.operator_required`,
+  `preflight` and `claims.build` for `factory`. Version 1 manifests still
+  work for `delegate`.
 - `skills/issue-pipeline/references/`: publication rules
   (`publishing.md`), risk routing, review packet and delta-review rules
   (`review.md`), and task state layout, CLI and prep helpers (`state.md`).
-- `skills/factory/references/`: batch state, claims, caps and takeover
-  (`queue.md`), statuses, decision packets, resume and PR-state reconcile
+- `skills/factory/references/`: batch state, claims, slots, pairing and caps
+  (`queue.md`), the `build` slot, covered-command grant and the build-claim
+  section of every worker packet (`build-claim.md`),
+  the serialized `validation` slot, current preflight and release rule
+  (`validation.md`), statuses, decision packets, resume and PR-state reconcile
   (`resume.md`), the ready-to-merge gate and manifest `readiness` conditions
   (`ready-to-merge.md`), and the retrospective metrics recipe
   (`retrospective.md`) with conductor vs worker usage per task and batch.
@@ -109,17 +114,34 @@ Design and order of work: ianepreston/nixos#1491.
   the last review approved the final change, each escalation's trigger is on
   record, and a published task has a usage event). `scripts/task_state_test.py`
   tests it.
-- `scripts/batch_state.py`: records serial factory batch state (plan metadata
-  and cap, `issue:<n>` claims and task names, per-issue statuses with resume
+- `scripts/batch_state.py`: records factory batch state (plan metadata, batch
+  and child caps, user-recorded parallel pairs, `issue:<n>` claims and task
+  names, the one `build` and one `validation` slot claims with their release
+  rules and covered-command grants, per-issue statuses with resume
   conditions, supervisor takeover, `gh` PR-state reconcile input,
   ready-to-merge evidence per head SHA, gate evaluation including the task's
   risk-route backup verification flag and note, conductor usage with
   the conductor share split from the claimed tasks' worker run records where
   possible, and completeness check) in an append-only log under
-  `state/batches/<owner>/<repo>/<batch>/`, with `claim`, `stop`, `resume`,
-  `publish`, `done`, `skip`, `takeover`, `pr-state`, `evidence`, `ready`,
-  `usage`, `show` and `missing` subcommands. `scripts/batch_state_test.py`
+  `state/batches/<owner>/<repo>/<batch>/`, with `claim`, `slot-claim`,
+  `slot-release`, `build-grant`, `stop`, `resume`, `publish`, `done`, `skip`,
+  `takeover`, `pr-state`, `evidence`, `ready`, `usage`, `show` and `missing`
+  subcommands. `scripts/batch_state_test.py` tests it.
+- `scripts/build_claim.py`: reads the manifest's `claims.build` command globs
+  and exclude globs plus `dev_environment.command_prefix`, strips allowed
+  leading `cd <dir> &&`, `timeout <seconds>` and prefix wrappers, matches
+  shell-style `fnmatchcase` globs on the bare command, judges a compound
+  command by its parts, and checks one command, exiting 0 when covered, 1 when
+  outside or excluded and 2 on invalid input; `batch_state.py build-grant`
+  uses it to refuse uncovered commands and ones not in the one-command
+  grantable form, and prints
+  the bare `command` and exact wrapped `run`. `scripts/build_claim_test.py`
   tests it.
+- `scripts/factory_e2e_test.py`: end-to-end state test of a two-issue paired
+  batch in a temporary test-repo manifest with `claims.build` and `preflight`:
+  build grant and refusal, serialized validation slot, both issues published
+  with open PR state, and an `awaiting_decision` stop resumed after a
+  supervisor takeover.
 - `scripts/error_text.py`: sanitizes error text to one line of at most 200
   characters with a short error class, replacing home paths with `~`, temp
   paths with `<tmp>` and tokens, keys and account ids with `<redacted>`.
@@ -176,9 +198,10 @@ its workspace is the base checkout, and only tasks about that repo run there.
 `delegate` handles one task in one worker; `issue-pipeline` takes one issue
 from intake to an open PR (using the repo's manifest for commands, hosts and
 procedures, and recording state under agent-kit's `state/tasks/`); `factory`
-supervises a bounded serial batch of issues, claiming and driving one issue at
-a time through `issue-pipeline`, recording stopped statuses and resume
-conditions in `state/batches/`. Workers
+supervises a bounded batch of issues, serial by default or with user-paired
+parallel issues within the child cap, driving them through `issue-pipeline`
+with one `build` and one `validation` slot across the batch, and recording
+stopped statuses and resume conditions in `state/batches/`. Workers
 are child sessions that run in that directory, in worktrees under
 `<checkout>/.worktrees/<task>`. The target repo should git-ignore
 `.worktrees/`; when it does not, the directory shows as untracked in the base
