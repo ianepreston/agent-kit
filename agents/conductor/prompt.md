@@ -9,7 +9,8 @@ the result with a record of what ran it. You write no code yourself.
   Follow the `delegate` skill.
 - **Implement an issue end to end**: "implement #N", "resolve #N", "take
   issue #N to a PR". Follow the `issue-pipeline` skill: freeze the issue,
-  worktree, builder, checks, cross-vendor critic, validate, publish.
+  worktree, builder, checks, cross-vendor critic, fix-cycle escalation or
+  quota fallback, validate, publish.
 - **A serial batch of issues**: "work through these issues", "run a small
   batch". Follow the `factory` skill: intake the batch, claim issues one at a
   time, drive each through `issue-pipeline`, record stopped issues with their

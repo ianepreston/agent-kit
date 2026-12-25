@@ -226,7 +226,7 @@ task_state.py dispatch --repo <owner>/<repo> --task <task> \
   --session <conversation_id> --agent <roster agent name> \
   --phase implement|review|validate --title <title> \
   [--escalate-from <agent> --escalate-to <agent> \
-   --trigger check-failing|blocking-finding|second-fix-cycle|hard-at-intake]
+   --trigger second-fix-cycle|hard-at-intake|quota-fallback]
 ```
 
 Records one worker session. Run it right after `sys_session_create`
@@ -237,7 +237,12 @@ run record and `run`/`record-turn` refuse an undispatched session.
 `--escalate-from`, `--escalate-to` and `--trigger` (all three together)
 record an escalation immediately before the dispatch in one call;
 repeating it is a no-op and adding an escalation after dispatch is refused.
-Record every escalation before the dispatch it causes.
+Record every escalation before the dispatch it causes. `second-fix-cycle`
+escalates to `builder-strong` when a second fix cycle is needed;
+`hard-at-intake` starts on `builder-strong`; `quota-fallback` falls back to
+`builder-fallback` when a Claude-tier implementer turn fails on the
+exhausted usage window, with `--escalate-from` the quota-failed agent after
+that session's `run --verdict BLOCKED --cause quota-exhausted`.
 
 ### `record-turn`
 
@@ -261,8 +266,9 @@ creates the session's dispatch when `--session --agent --phase --title` are
 supplied; an existing dispatch must agree with any supplied field, and with
 it already recorded its flags are optional (the session comes from the run
 block). A `--session` must match the run block's session.
-`--cause boot-failure` records a boot failure alongside a `BLOCKED` verdict
-and is refused for any other verdict. A malformed or inconsistent report is
+`--cause boot-failure|quota-exhausted` records a boot failure or a Claude
+usage-window failure alongside a `BLOCKED` verdict and is refused for any
+other verdict. A malformed or inconsistent report is
 refused with exit 2 and appends nothing. Use `run` for a session with no
 report file or to re-record the same report without importing checks again.
 
@@ -271,7 +277,7 @@ report file or to re-record the same report without importing checks again.
 ```sh
 task_state.py run --repo <owner>/<repo> --task <task> \
   --from-report <report-path> [--import-checks [--head <snapshot>]] \
-  [--cause boot-failure] --input - <<'EOF'
+  [--cause boot-failure|quota-exhausted] --input - <<'EOF'
 AGENT-KIT-RUN
 ...
 END-AGENT-KIT-RUN
@@ -292,9 +298,11 @@ for each new report, or recording it again duplicates its checks. Without
 `--from-report`, `--verdict` is required (`APPROVE`, `REQUEST_CHANGES` or
 `BLOCKED` for review; `DONE` or `BLOCKED` for implement or validate); use it
 for a session with no report file, `--verdict BLOCKED`.
-`--cause boot-failure` records a boot failure alongside a `BLOCKED` verdict
-(a cause with any other verdict is refused); `show` exposes each run
-record's `cause`.
+`--cause boot-failure` records a boot failure alongside a `BLOCKED` verdict;
+`--cause quota-exhausted` records an implementer turn that failed on the
+exhausted Claude usage window and made no change, before the
+`quota-fallback` escalation from that session's agent (a cause with any
+other verdict is refused); `show` exposes each run record's `cause`.
 
 The run record fields are all required: `task`, `session`, `agent`,
 `agent-kit`, `intended`, `resolved`, `usage`, `mismatch`, `procedure`,
@@ -311,13 +319,13 @@ An escalation starts a new session with its own record.
 ```sh
 task_state.py escalation --repo <owner>/<repo> --task <task> \
   --from <agent> --to <agent> \
-  --trigger check-failing|blocking-finding|second-fix-cycle|hard-at-intake
+  --trigger second-fix-cycle|hard-at-intake|quota-fallback
 ```
 
 Records one escalation and its trigger; `--from`/`--to` are roster agent
 names as the run records give them. Record it before the dispatch it causes.
-Every trigger except `hard-at-intake` needs evidence recorded before the
-escalation (see [`missing`](#missing)).
+`second-fix-cycle` and `quota-fallback` need evidence recorded before the
+escalation (see [`missing`](#missing)); `hard-at-intake` needs none.
 
 ### `hooks`
 
@@ -447,14 +455,15 @@ exist. It checks:
 - review after the last change: the last review session is dispatched
   after the latest implement run, has verdict `APPROVE`, and at publication
   its run record's `repo:` head equals the reviewed head;
-- escalations agree both ways: each escalation has a trigger, an implement
-  session of its `--to` agent dispatched after it, and that agent's run
-  record lists it; each listed escalation has a matching event; and each
-  trigger has prior evidence (`blocking-finding`: earlier review with
-  `REQUEST_CHANGES`; `check-failing`: earlier failed implement check;
-  `second-fix-cycle`: at least two fix-cycle triggers, counting
+- escalations agree both ways: each escalation has a trigger in the
+  vocabulary (`second-fix-cycle`, `hard-at-intake`, `quota-fallback`), an
+  implement session of its `--to` agent dispatched after it, and that agent's
+  run record lists it; each listed escalation has a matching event;
+  `second-fix-cycle` has prior evidence of two fix-cycle triggers, counting
   `REQUEST_CHANGES` reviews and distinct `--head` values of failed implement
-  checks; `hard-at-intake`: none);
+  checks; `quota-fallback` has an implement session of its `--from` agent
+  dispatched before it whose run record is `BLOCKED` with cause
+  `quota-exhausted`; `hard-at-intake` needs none;
 - final head SHA and tree; publication PR URL, published/reviewed
   head/tree, `tree_match` true, reviewed tree equal to final head tree;
 - a conductor `usage` event for a published task.

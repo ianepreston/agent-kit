@@ -79,7 +79,10 @@ An inbox `failed` result citing a missing CLI, `needs-auth` or an
 ([delegate step 6](../SKILL.md#6-collect-the-report)). Record it in task
 state with `task_state.py run --verdict BLOCKED --cause boot-failure` or
 `record-turn --cause boot-failure`; `cause` is not part of the
-`AGENT-KIT-RUN` block.
+`AGENT-KIT-RUN` block. An implementer turn that failed on the exhausted
+Claude usage window is not a boot failure: record it with `--cause
+quota-exhausted` before the `quota-fallback` escalation
+([issue-pipeline step 5](../../issue-pipeline/SKILL.md#5-fix-cycles-and-escalation)).
 
 ## FACTORY-REPORT
 

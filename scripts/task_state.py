@@ -52,7 +52,10 @@ RUN_KEYS = (
 )
 PHASES = ("implement", "review", "validate", "publish")
 RUN_PHASES = ("implement", "review", "validate")
-RUN_CAUSES = ("boot-failure",)
+# Causes of a BLOCKED run: boot-failure (the worker never booted) and
+# quota-exhausted (a Claude-tier turn failed on the exhausted usage window and
+# made no change; the quota-fallback escalation needs one from its --from).
+RUN_CAUSES = ("boot-failure", "quota-exhausted")
 # FACTORY-REPORT verdicts per role (skills/delegate/references/report.md).
 VERDICTS = {
     "implement": ("DONE", "BLOCKED"),
@@ -73,10 +76,9 @@ SESSION_RE = re.compile(r"^\S+$")
 REPO_HEAD_RE = re.compile(r"\bhead (\S+)\s*$")
 ESCALATION_ENTRY_RE = re.compile(r"^(\S+)\s*->\s*(\S+)\s*:\s*(\S+)$")
 ESCALATION_TRIGGERS = (
-    "check-failing",
-    "blocking-finding",
     "second-fix-cycle",
     "hard-at-intake",
+    "quota-fallback",
 )
 # Conductor steps that run the dev-environment prefix and hash the shared git
 # hooks before and after (skills/issue-pipeline/references/publishing.md).
@@ -264,7 +266,7 @@ def replay(events, repo, task):
                     "at": event["at"],
                     "from": event["from"],
                     "to": event["to"],
-                    "trigger": event["trigger"],
+                    "trigger": event.get("trigger"),
                 }
             )
         elif kind == "hooks":
@@ -1170,14 +1172,23 @@ def missing_fields(directory, summary):
                 )
 
     # Escalation events and the run records' `escalations` fields agree both
-    # ways; each escalation's target has an implement session dispatched after
-    # it; and its trigger is shown by what was recorded before it.
+    # ways; each escalation has a known trigger, its target has an implement
+    # session dispatched after it, second-fix-cycle has evidence of two
+    # earlier fix-cycle triggers, and quota-fallback has an implement session
+    # of its --from agent dispatched before it whose run record is BLOCKED
+    # with cause quota-exhausted. hard-at-intake needs no earlier evidence.
     events_set = set()
     for index, escalation in enumerate(summary["escalations"], 1):
         label = f"escalation {index} ({escalation['from']} -> {escalation['to']})"
-        if not escalation.get("trigger"):
+        trigger = escalation.get("trigger")
+        if not trigger:
             missing.append(f"escalation {index} trigger")
-        key = (escalation["from"], escalation["to"], escalation["trigger"])
+        elif trigger not in ESCALATION_TRIGGERS:
+            missing.append(
+                f"{label}: trigger {trigger!r} is not one of "
+                + ", ".join(ESCALATION_TRIGGERS)
+            )
+        key = (escalation["from"], escalation["to"], trigger)
         events_set.add(key)
         target = [
             item
@@ -1196,43 +1207,46 @@ def missing_fields(directory, summary):
         ):
             missing.append(
                 f"escalation {index} ({escalation['from']} -> {escalation['to']}: "
-                f"{escalation['trigger']}) is not in a {escalation['to']} "
+                f"{trigger}) is not in a {escalation['to']} "
                 "run record's escalations field"
             )
-        before = escalation["seq"]
-        blocking_reviews = [
-            item
-            for item in reviews
-            if item["seq"] < before and verdict_of(item) == "REQUEST_CHANGES"
-        ]
-        failed_heads = {
-            check.get("head")
-            for check in summary["checks"]
-            if check["seq"] < before
-            and check.get("phase") in (None, "implement")
-            and check.get("exit") is not None
-            and check.get("passed") is False
-        }
-        trigger = escalation["trigger"]
-        if trigger == "blocking-finding" and not blocking_reviews:
-            missing.append(
-                f"{label}: blocking-finding needs a review session dispatched "
-                "before it with verdict REQUEST_CHANGES"
-            )
-        elif trigger == "check-failing" and not failed_heads:
-            missing.append(
-                f"{label}: check-failing needs a failed implement check "
-                "recorded before it"
-            )
-        elif (
-            trigger == "second-fix-cycle"
-            and len(blocking_reviews) + len(failed_heads) < 2
-        ):
-            missing.append(
-                f"{label}: second-fix-cycle needs two fix-cycle triggers "
-                "before it (REQUEST_CHANGES review sessions, or failed "
-                "implement checks at distinct --head values)"
-            )
+        if trigger == "second-fix-cycle":
+            before = escalation["seq"]
+            blocking_reviews = [
+                item
+                for item in reviews
+                if item["seq"] < before and verdict_of(item) == "REQUEST_CHANGES"
+            ]
+            failed_heads = {
+                check.get("head")
+                for check in summary["checks"]
+                if check["seq"] < before
+                and check.get("phase") in (None, "implement")
+                and check.get("exit") is not None
+                and check.get("passed") is False
+            }
+            if len(blocking_reviews) + len(failed_heads) < 2:
+                missing.append(
+                    f"{label}: second-fix-cycle needs two fix-cycle triggers "
+                    "before it (REQUEST_CHANGES review sessions, or failed "
+                    "implement checks at distinct --head values)"
+                )
+        elif trigger == "quota-fallback":
+            failed = [
+                item
+                for item in dispatches
+                if item["agent"] == escalation["from"]
+                and item["phase"] == "implement"
+                and item["seq"] < escalation["seq"]
+                and (run_by_session.get(item["session"]) or {}).get("cause")
+                == "quota-exhausted"
+            ]
+            if not failed:
+                missing.append(
+                    f"{label}: quota-fallback needs an implement session of "
+                    f"{escalation['from']} dispatched before it with a BLOCKED "
+                    "run record of cause quota-exhausted"
+                )
     for index, entries in enumerate(run_escalations, 1):
         for entry in entries:
             if entry not in events_set:
@@ -2255,7 +2269,7 @@ def build_parser():
     p.add_argument(
         "--cause",
         choices=RUN_CAUSES,
-        help="cause of a BLOCKED verdict (for example boot-failure)",
+        help="cause of a BLOCKED verdict (boot-failure or quota-exhausted)",
     )
     p.set_defaults(handler=cmd_record_turn)
 
@@ -2285,7 +2299,7 @@ def build_parser():
     p.add_argument(
         "--cause",
         choices=RUN_CAUSES,
-        help="cause of a BLOCKED verdict (for example boot-failure)",
+        help="cause of a BLOCKED verdict (boot-failure or quota-exhausted)",
     )
     p.set_defaults(handler=cmd_run)
 

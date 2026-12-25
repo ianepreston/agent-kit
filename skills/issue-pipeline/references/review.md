@@ -62,15 +62,32 @@ the factory ready-to-merge gate surfaces it. With no `risk` section the
 result is always `standard` with `backup: false`.
 
 The critic's vendor must differ from the vendor of **every** model that
-implemented the change:
+implemented the change. The implementer vendor set covers every implementer
+session that made a change: `builder` (DeepSeek by default), `builder-strong`
+(Claude/Anthropic), and `builder-fallback` (Kimi/Moonshot) when the
+Claude-quota fallback ran.
 
-- Track each implementer turn's vendor from the roster row of the agent that
-  ran it (`builder` or `builder-strong`). If a run record's `mismatch` says
-  the session resolved to a different model or harness, its vendor is not
-  established: stop and ask the user or identify the vendor before choosing.
+- Track each implementer session's vendor from the roster row of the agent
+  that ran it (`builder`, `builder-strong` or `builder-fallback`). A session
+  whose turns all failed on the Claude usage window (run recorded `BLOCKED`
+  with cause `quota-exhausted`) made no change and adds no vendor; a session
+  that made a change before a later turn failed on quota still counts. If a run
+  record's `mismatch` says the session resolved to a different model or
+  harness, its vendor is not established: stop and ask the user or identify
+  the vendor before choosing.
+- A Kimi-built change (any `builder-fallback` implement turn, vendor
+  Moonshot) excludes `critic-alt`, which is also Moonshot. For a Kimi-only
+  change, `critic` and `critic-strong` (Anthropic) remain valid.
 - After an escalation to `builder-strong`, the implementer vendors include
-  both `builder`'s and `builder-strong`'s. Pick the critic row whose vendor
-  is not in that set (with the default tiers, `critic-alt`/Moonshot).
+  both `builder`'s and `builder-strong`'s; use another differing-vendor row,
+  such as `critic-alt` (Moonshot) for a Claude-implemented change.
+- On the quota-fallback path (a second fix cycle or `hard-at-intake`
+  escalates to `builder-strong`, whose first turn fails on quota, and
+  `builder-fallback` takes over), `builder-strong` made no change: the
+  vendor set is `builder`'s (when it ran) and Moonshot, so `critic` or
+  `critic-strong` (Anthropic) is valid and `critic-alt` is not. Only when a
+  `builder-strong` session made a change and `builder-fallback` also did
+  does no roster critic row differ from the whole vendor set: stop and ask.
 - The risk route prefers `critic-strong` for `high` and `critic` for
   `standard`. If that preferred row's vendor is in the implementer vendor
   set, use another differing-vendor row and report that the preferred tier
@@ -120,11 +137,15 @@ procedure governs and may add its own blocking cases.
   missing input), correct the packet on the same critic session as
   `delegate` step 6 allows. If it is missing access or an unresolved design
   choice, ask the user.
-- `REQUEST_CHANGES`: any blocking finding starts a fix cycle. Send the
-  implementer the frozen criteria, the acceptance bar, the blocking
-  findings with their `path:line` evidence and the repo procedure; do not
-  ask it to satisfy non-blocking notes. Follow the escalation and cycle cap
-  in the skill.
+- `REQUEST_CHANGES`: any blocking finding starts a fix cycle. A first
+  blocking finding gets one fix cycle on the same `builder` session with no
+  escalation. Send the implementer the frozen criteria, the acceptance bar,
+  the blocking findings with their `path:line` evidence and the repo
+  procedure; do not ask it to satisfy non-blocking notes. Follow the
+  escalation order, the `second-fix-cycle` trigger for a second fix cycle
+  (which escalates to `builder-strong`), the `quota-fallback` trigger for a
+  Claude-tier dispatch whose usage window is exhausted (fallback to
+  `builder-fallback`), `hard-at-intake`, and the two-cycle cap in the skill.
 
 From the second review cycle on, dispatch a **delta review** per the repo's
 review procedure: give the critic the prior cycle's findings, the diff since
