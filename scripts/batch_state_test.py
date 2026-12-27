@@ -415,9 +415,8 @@ class BatchStateTests(unittest.TestCase):
         self.assertEqual(shown["issues"]["1"]["status"], "published")
         self.assertEqual(shown["issues"]["2"]["status"], "running")
 
-    def test_stop_requires_running_or_published_and_a_resume_condition(self):
+    def test_stop_requires_a_resumable_status_and_a_resume_condition(self):
         self.init_batch()
-        self.stop(1, expect=2)
         self.claim(1)
         self.stop(1, status="awaiting_decision", condition="   ", expect=2)
         self.stop(1, status="queued", expect=2)
@@ -1495,6 +1494,43 @@ claims:
         joined = self.missing_text()
         self.assertIn("issue 1 publication is missing PR URL or head", joined)
         self.assertIn("issue 1 is published but not done", joined)
+
+
+    # -- queued stops for dependencies and overlapping PRs -----------------
+
+    def test_stop_queued_issue_with_pr_resume_condition_and_resume_to_queued(self):
+        self.init_batch(issues=(1, 2), cap=2)
+        self.claim(1)
+        self.publish(1, pr=PR, head=HEAD)
+        condition = f"PR {PR} is merged"
+        self.stop(2, status="blocked", condition=condition)
+        shown = json.loads(self.run_cli("show").stdout)
+        issue = shown["issues"]["2"]
+        self.assertEqual(issue["status"], "blocked")
+        self.assertEqual(issue["stopped_from"], "queued")
+        self.assertEqual(issue["resume_condition"], condition)
+        self.assertIsNone(issue["task"])
+        self.assertIsNone(issue["claimed_by"])
+        missing = json.loads(self.run_cli("missing", expect=1).stdout)
+        self.assertIn(
+            f"issue 2 is blocked (resume condition: {condition})",
+            missing["missing"],
+        )
+        self.assertNotIn("issue 2 claim has no task", missing["missing"])
+        # A stopped queued issue cannot be claimed or stopped again.
+        self.claim(2, expect=2)
+        self.stop(2, status="blocked", condition=condition, expect=2)
+        self.resume(2)
+        after_resume = json.loads(self.run_cli("show").stdout)
+        issue = after_resume["issues"]["2"]
+        self.assertEqual(issue["status"], "queued")
+        self.assertIsNone(issue["stopped_from"])
+        self.assertEqual(issue["last_resume_condition"], condition)
+        self.claim(2)
+        self.assertEqual(
+            json.loads(self.run_cli("show").stdout)["issues"]["2"]["status"],
+            "running",
+        )
 
 
 if __name__ == "__main__":

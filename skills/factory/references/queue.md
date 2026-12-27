@@ -154,11 +154,18 @@ batch_state.py stop --issue <N> \
   --resume-condition "<condition>"
 ```
 
-Allowed from `running` or `published`; refused from `queued`, a stopped status,
-`done` or `skipped`. `--resume-condition` must be non-empty. The condition is
-stored with the stop and is required before a resume. The stop event also
-records the issue's pre-stop status (`from`: `running` or `published`), shown
-as `stopped_from` while the issue is stopped.
+Allowed from `queued`, `running` or `published`; refused from a stopped
+status, `done` or `skipped`. `--resume-condition` must be non-empty. The
+condition is stored with the stop and is required before a resume. The stop
+event also records the issue's pre-stop status (`from`: `queued`, `running`
+or `published`), shown as `stopped_from` while the issue is stopped. Stopping
+a `queued` issue is for a dependency or overlap on an unmerged PR from the
+batch ([factory step 2](../../SKILL.md#2-paired-phase-loop)): any batch issue
+with a recorded PR whose latest reconciled state is not `merged`, whatever
+its issue status (including `done` with a deferred or declined merge, and
+`skipped` from `published`); read and record a missing `pr-state` first, as
+an unrecorded state is not evidence of merge. It leaves the issue unclaimed
+with no task and records a resume condition naming that PR.
 
 ### resume
 
@@ -171,6 +178,9 @@ refuses a status that is not stopped and an issue with no recorded resume
 condition. Resume restores the pre-stop status recorded on the stop and
 records it on the resume event (`status`):
 
+- An issue stopped while `queued` becomes `queued` again without taking a
+  child-cap lane or needing a task, so the loop can claim it once its
+  recorded condition (for example the earlier PR merged) is met.
 - An issue stopped while `running` becomes `running` again. This resume is
   refused while the child cap is reached or it is not paired with every other
   running issue.
@@ -329,7 +339,7 @@ not exist or its log is corrupt. It reports:
 - a `running` issue (not published or stopped);
 - a stopped issue (`awaiting_decision`, `awaiting_manual` or `blocked`) with
   its recorded resume condition, or the gap that it has no recorded resume
-  condition;
+  condition; an issue stopped from `queued` needs no task name;
 - a claimed issue missing its task name;
 - a `published` issue as not done, and any missing/failed ready-to-merge
   evidence at its published head (the same check `ready` runs with the default

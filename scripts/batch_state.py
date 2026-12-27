@@ -40,6 +40,7 @@ CONDITION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 STOPPED = ("awaiting_decision", "awaiting_manual", "blocked")
 RESUMABLE = ("running", "published")
+RESTORABLE = ("queued",) + RESUMABLE
 STATUSES = (
     "queued",
     "running",
@@ -192,7 +193,7 @@ def replay(events, repo, batch):
             if rec is not None:
                 previous = rec["status"]
                 rec["stopped_from"] = event.get(
-                    "from", previous if previous in RESUMABLE else "running"
+                    "from", previous if previous in RESTORABLE else "running"
                 )
                 rec["status"] = event.get("status")
                 rec["resume_condition"] = event.get("resume_condition")
@@ -201,7 +202,7 @@ def replay(events, repo, batch):
             rec = summary["issues"].get(str(event.get("issue")))
             if rec is not None:
                 restored = event.get("status", rec.get("stopped_from"))
-                rec["status"] = restored if restored in RESUMABLE else "running"
+                rec["status"] = restored if restored in RESTORABLE else "running"
                 rec["stopped_from"] = None
                 rec["last_resume_condition"] = event.get("resume_condition")
                 rec["resume_condition"] = None
@@ -455,7 +456,7 @@ def missing_gaps(summary):
                 gaps.append(f"issue {number} claim has no task")
             gaps.append(f"issue {number} is running (not published or stopped)")
         elif status in STOPPED:
-            if not rec.get("task"):
+            if not rec.get("task") and rec.get("stopped_from") != "queued":
                 gaps.append(f"issue {number} claim has no task")
             condition = rec.get("resume_condition")
             if not condition:
@@ -608,9 +609,9 @@ def cmd_claim(args):
 def cmd_stop(args):
     directory, summary = load_summary(args)
     rec = get_issue(summary, args.issue)
-    if rec["status"] not in RESUMABLE:
+    if rec["status"] not in RESTORABLE:
         raise BatchError(
-            f"issue {args.issue} is {rec['status']}; only a running or "
+            f"issue {args.issue} is {rec['status']}; only a queued, running or "
             "published issue can be stopped"
         )
     if args.status not in STOPPED:
@@ -644,7 +645,7 @@ def cmd_resume(args):
             "refusing to resume"
         )
     restored = rec.get("stopped_from")
-    if restored not in RESUMABLE:
+    if restored not in RESTORABLE:
         restored = "running"
     if restored == "published" and not rec.get("published_head"):
         raise BatchError(

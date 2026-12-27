@@ -5,6 +5,12 @@ the snapshot revision, the packet and fix-cycle rules.
 
 ## Snapshot the uncommitted work
 
+Before review, run `pipeline.py base-sync` per
+[base freshness](../SKILL.md#base-freshness) so the task branch contains a
+freshly fetched `origin/<default>`; if the sync updated the tree, discard
+earlier snapshots, checks and risk results and take a new snapshot on the
+synced tree. Use the latest `base_sync.base` as the review base SHA.
+
 Workers leave edits uncommitted. Turn the worktree into a reviewable
 revision with the snapshot recipe of the repo's review procedure
 (`phases.review`, read in the procedure worktree at the base commit) when
@@ -31,8 +37,9 @@ snapshot and a new review.
 
 ## Review worktree
 
-The snapshot moves no ref: the task worktree's HEAD is still the base, and
-the critic refuses a worktree whose HEAD is not its packet's head. Each
+The snapshot moves no ref: the task worktree's HEAD is still the base (or
+the synced base when `base-sync` advanced the branch), and the critic refuses
+a worktree whose HEAD is not its packet's head. Each
 review cycle `<n>` gets its own throwaway detached worktree at the snapshot:
 `review-prep` creates `.worktrees/<task>-review-<n>`. The worktree's HEAD
 keeps the snapshot commit reachable while it exists. After the report is

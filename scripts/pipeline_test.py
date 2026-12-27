@@ -118,6 +118,58 @@ class PipelineTests(unittest.TestCase):
     def create_task_worktree(self, branch="issue-1-task"):
         self.git("worktree", "add", "-b", branch, f".worktrees/{TASK}", self.base)
 
+    def init_origin(self):
+        self.origin = Path(self.temp.name) / "origin.git"
+        self.git("init", "--bare", str(self.origin))
+        self.git("symbolic-ref", "HEAD", "refs/heads/main", cwd=self.origin)
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "-u", "origin", "main")
+
+    def advance_origin(
+        self,
+        name="upstream.txt",
+        content="upstream\n",
+        message="upstream",
+        replace=None,
+    ):
+        upstream = Path(self.temp.name) / "upstream"
+        if not upstream.exists():
+            subprocess.run(
+                ["git", "clone", str(self.origin), str(upstream)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.git("config", "user.name", "Test User", cwd=upstream)
+            self.git("config", "user.email", "test@example.invalid", cwd=upstream)
+        path = upstream / name
+        if replace is not None:
+            old, new = replace
+            path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+        else:
+            path.write_text(content, encoding="utf-8")
+        self.git("add", name, cwd=upstream)
+        self.git("commit", "-m", message, cwd=upstream)
+        self.git("push", "origin", "main", cwd=upstream)
+        return self.git("rev-parse", "HEAD", cwd=upstream).strip()
+
+    def task_prep_with_origin(self, branch="issue-1-base-sync", base_sha=None):
+        self.init_origin()
+        self.run_pipeline(
+            "task-prep",
+            "--checkout",
+            str(self.checkout),
+            "--branch",
+            branch,
+            "--base-branch",
+            "main",
+            "--base",
+            "origin/main",
+            "--base-sha",
+            base_sha or self.base,
+        )
+        return self.checkout / ".worktrees" / TASK
+
     # -- warm-up ---------------------------------------------------------------
 
     def test_warm_up_records_unchanged_and_changed_shared_hooks(self):
@@ -314,6 +366,211 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("must differ from --base-branch", process.stderr)
         self.assertFalse((self.checkout / ".worktrees" / TASK).exists())
         self.assertIsNone(self.show()["base"])
+
+    # -- base-sync -------------------------------------------------------------
+
+    def test_base_sync_fast_forwards_clean_or_dirty_worktree_and_records_event(self):
+        self.init_task()
+        worktree = self.task_prep_with_origin()
+        (worktree / "README.md").write_text("local edit\n", encoding="utf-8")
+        (worktree / "untracked.txt").write_text("new\n", encoding="utf-8")
+        upstream = self.advance_origin()
+        result = json.loads(
+            self.run_pipeline(
+                "base-sync",
+                "--checkout",
+                str(self.checkout),
+                "--base-branch",
+                "main",
+            ).stdout
+        )
+        self.assertTrue(result["updated"])
+        self.assertEqual(result["base"], upstream)
+        self.assertEqual(result["previous"], self.base)
+        self.assertEqual(result["head"], upstream)
+        self.assertEqual(result["branch"], "main")
+        self.assertEqual(result["task_branch"], "issue-1-base-sync")
+        self.assertEqual(
+            self.git("rev-parse", "HEAD", cwd=worktree).strip(), upstream
+        )
+        self.assertEqual(
+            self.git("status", "--porcelain=v1", "--untracked-files=all", cwd=worktree),
+            " M README.md\n?? untracked.txt\n",
+        )
+        self.assertEqual(
+            (worktree / "upstream.txt").read_text(encoding="utf-8"), "upstream\n"
+        )
+        # The previous base remains an ancestor: nothing was rewritten.
+        self.git("merge-base", "--is-ancestor", self.base, upstream, cwd=worktree)
+        shown = self.show()
+        self.assertEqual(shown["base_sync"]["base"], upstream)
+        self.assertEqual(shown["base_sync"]["previous"], self.base)
+        self.assertEqual(shown["base_sync"]["head"], upstream)
+        self.assertEqual(shown["base_sync"]["updated"], True)
+        self.assertEqual(len(shown["base_syncs"]), 1)
+        again = json.loads(
+            self.run_pipeline(
+                "base-sync",
+                "--checkout",
+                str(self.checkout),
+            ).stdout
+        )
+        self.assertFalse(again["updated"])
+        self.assertEqual(again["previous"], upstream)
+        self.assertEqual(again["head"], upstream)
+        self.assertEqual(len(self.show()["base_syncs"]), 2)
+
+    def test_base_sync_merges_when_the_task_branch_has_commits(self):
+        self.init_task()
+        worktree = self.task_prep_with_origin()
+        (worktree / "task.txt").write_text("task work\n", encoding="utf-8")
+        self.git("add", "task.txt", cwd=worktree)
+        self.git("commit", "-m", "task commit", cwd=worktree)
+        task_commit = self.git("rev-parse", "HEAD", cwd=worktree).strip()
+        upstream = self.advance_origin()
+        result = json.loads(
+            self.run_pipeline(
+                "base-sync",
+                "--checkout",
+                str(self.checkout),
+                "--base-branch",
+                "main",
+            ).stdout
+        )
+        self.assertTrue(result["updated"])
+        self.assertEqual(result["base"], upstream)
+        self.assertEqual(result["previous"], task_commit)
+        head = result["head"]
+        self.assertNotEqual(head, task_commit)
+        self.assertNotEqual(head, upstream)
+        parents = self.git("rev-list", "--parents", "-n", "1", head, cwd=worktree).split()
+        self.assertEqual(parents[0], head)
+        self.assertEqual(parents[1:], [task_commit, upstream])
+        for ancestor in (task_commit, self.base, upstream):
+            self.git("merge-base", "--is-ancestor", ancestor, head, cwd=worktree)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree).strip(), head)
+        self.assertEqual(self.show()["base_sync"]["head"], head)
+
+    def test_base_sync_merges_non_overlapping_uncommitted_hunks_in_one_file(self):
+        (self.checkout / "shared.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+        self.git("add", "shared.txt")
+        self.git("commit", "-m", "shared file")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.init_task()
+        worktree = self.task_prep_with_origin(base_sha=base)
+        (worktree / "shared.txt").write_text("ONE\ntwo\nthree\n", encoding="utf-8")
+        upstream = self.advance_origin(
+            name="shared.txt",
+            message="upstream shared",
+            replace=("three", "THREE"),
+        )
+        result = json.loads(
+            self.run_pipeline(
+                "base-sync",
+                "--checkout",
+                str(self.checkout),
+                "--base-branch",
+                "main",
+            ).stdout
+        )
+        self.assertTrue(result["updated"])
+        self.assertEqual(result["base"], upstream)
+        self.assertEqual(result["head"], upstream)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree).strip(), upstream)
+        self.assertEqual(
+            (worktree / "shared.txt").read_text(encoding="utf-8"),
+            "ONE\ntwo\nTHREE\n",
+        )
+        self.assertEqual(
+            self.git("status", "--porcelain=v1", cwd=worktree),
+            " M shared.txt\n",
+        )
+        self.git("merge-base", "--is-ancestor", base, upstream, cwd=worktree)
+
+    def test_base_sync_conflict_leaves_the_branch_unchanged_and_records_nothing(self):
+        self.init_task()
+        worktree = self.task_prep_with_origin()
+        (worktree / "README.md").write_text("task change\n", encoding="utf-8")
+        self.git("add", "README.md", cwd=worktree)
+        self.git("commit", "-m", "task readme", cwd=worktree)
+        task_commit = self.git("rev-parse", "HEAD", cwd=worktree).strip()
+        self.advance_origin(name="README.md", content="upstream change\n")
+        process = self.run_pipeline(
+            "base-sync",
+            "--checkout",
+            str(self.checkout),
+            "--base-branch",
+            "main",
+            expect=2,
+        )
+        self.assertIn("base sync could not integrate origin/main", process.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree).strip(), task_commit)
+        merge_head = subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+            cwd=str(worktree),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(merge_head.returncode, 0)
+        self.assertEqual(self.git("status", "--porcelain=v1", cwd=worktree), "")
+        self.assertEqual(self.show()["base_syncs"], [])
+
+    def test_base_sync_conflict_restores_uncommitted_worktree(self):
+        self.init_task()
+        worktree = self.task_prep_with_origin()
+        (worktree / "README.md").write_text("task change\n", encoding="utf-8")
+        self.advance_origin(name="README.md", content="upstream change\n")
+        process = self.run_pipeline(
+            "base-sync",
+            "--checkout",
+            str(self.checkout),
+            "--base-branch",
+            "main",
+            expect=2,
+        )
+        self.assertIn("base sync could not integrate origin/main", process.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree).strip(), self.base)
+        self.assertEqual(
+            (worktree / "README.md").read_text(encoding="utf-8"), "task change\n"
+        )
+        self.assertEqual(
+            self.git("status", "--porcelain=v1", cwd=worktree),
+            " M README.md\n",
+        )
+        self.assertEqual(self.show()["base_syncs"], [])
+
+    def test_base_sync_refuses_a_failed_fetch(self):
+        self.init_task()
+        self.create_task_worktree()
+        self.task_state_cli(
+            "base", "--branch", "main", "--sha", self.base
+        )
+        process = self.run_pipeline(
+            "base-sync",
+            "--checkout",
+            str(self.checkout),
+            "--base-branch",
+            "main",
+            expect=2,
+        )
+        self.assertIn("git fetch origin main failed", process.stderr)
+        self.assertEqual(self.show()["base_syncs"], [])
+
+    def test_base_sync_refuses_a_wrong_base_branch(self):
+        self.init_task()
+        worktree = self.task_prep_with_origin()
+        process = self.run_pipeline(
+            "base-sync",
+            "--checkout",
+            str(self.checkout),
+            "--base-branch",
+            "trunk",
+            expect=2,
+        )
+        self.assertIn("does not match the recorded base branch", process.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree).strip(), self.base)
+        self.assertEqual(self.show()["base_syncs"], [])
 
     # -- snapshot --------------------------------------------------------------
 

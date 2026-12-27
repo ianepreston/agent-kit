@@ -164,6 +164,8 @@ def replay(events, repo, task):
         "runs": [],
         "escalations": [],
         "hooks": [],
+        "base_syncs": [],
+        "base_sync": None,
         "risk": None,
         "usage": None,
         "head": None,
@@ -280,6 +282,20 @@ def replay(events, repo, task):
                     "changed": event.get("changed", []),
                 }
             )
+        elif kind == "base-sync":
+            item = {
+                "seq": seq,
+                "at": event["at"],
+                "branch": event.get("branch"),
+                "task_branch": event.get("task_branch"),
+                "base": event.get("base"),
+                "previous": event.get("previous"),
+                "head": event.get("head"),
+                "tree": event.get("tree"),
+                "updated": bool(event.get("updated")),
+            }
+            summary["base_syncs"].append(item)
+            summary["base_sync"] = item
         elif kind == "risk":
             summary["risk"] = {
                 "base": event["base"],
@@ -1111,6 +1127,50 @@ def missing_fields(directory, summary):
         return run.get("verdict") if run else None
 
     reviews = [item for item in dispatches if item["phase"] == "review"]
+
+    # Base freshness: a fresh origin/<default> sync is recorded before the
+    # final review, and evidence from before a sync that updated the tree is
+    # not reused for the synced tree. A no-op sync (updated: false) leaves the
+    # tree identical, so it does not stale evidence taken before it.
+    base_syncs = summary.get("base_syncs", [])
+    if not base_syncs:
+        missing.append("base sync before final review, checks and validation")
+    else:
+        if reviews and not any(
+            sync["seq"] < reviews[-1]["seq"] for sync in base_syncs
+        ):
+            missing.append("base sync before the final review")
+        updated_syncs = [sync["seq"] for sync in base_syncs if sync.get("updated")]
+        if updated_syncs:
+            stale_seq = max(updated_syncs)
+            if reviews and reviews[-1]["seq"] < stale_seq:
+                missing.append("review session after the base sync")
+            final_checks = [
+                check
+                for check in summary["checks"]
+                if check.get("seq", -1) > stale_seq
+                and check.get("phase") in (None, "implement")
+                and check.get("passed") is True
+            ]
+            if not final_checks:
+                missing.append("passing check after the base sync")
+            validation_seqs = [
+                check["seq"]
+                for check in summary["checks"]
+                if check.get("phase") == "validate" and "seq" in check
+            ]
+            validation_seqs += [
+                item["seq"]
+                for item in summary["operator_validations"]
+                if "seq" in item
+            ]
+            validation_seqs += [
+                run["first_seq"]
+                for run in runs
+                if run.get("phase") == "validate" and "first_seq" in run
+            ]
+            if validation_seqs and max(validation_seqs) < stale_seq:
+                missing.append("validation evidence after the base sync")
 
     # Every phase the task went through has its sessions.
     phases_dispatched = {item["phase"] for item in dispatches}

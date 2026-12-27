@@ -162,10 +162,20 @@ After the commit:
   `task_state head --sha <sha> --tree <tree>`.
 - The committed tree must equal the reviewed tree. If not, stop and report.
 
-If the repo's publish procedure requires the branch to contain freshly
-fetched `origin/<default>`, do that before review, checks and validation
-(the affected review, check and validation evidence must be for the final
-tree). Never rewrite a commit that is already published.
+## Base freshness
+
+Before the final review, final checks and any live validation, the task
+branch contains a freshly fetched `origin/<default>`, synced with
+`pipeline.py base-sync`
+([base freshness](../SKILL.md#base-freshness)). Published commits are never
+amended, rebased, reset or force-pushed: a task branch with no commits beyond
+its base fast-forwards, and one with commits merges `origin/<default>` as a
+new merge commit. Evidence from before a sync that updated the tree
+(snapshots, checks, risk route, review, validation) is not reused for the new
+tree; rerun it, and stop and ask on a conflict rather than rewriting commits.
+A no-op sync (`updated: false`) does not stale evidence. `task_state.py
+missing` requires a base sync before the final review, and review, check and
+validation evidence after the latest sync that updated the tree.
 
 ## Check the SSH channel
 

@@ -110,7 +110,10 @@ never deleted. Before intake, run `task_state show` (exit 2 means no state).
   procedure worktree `.worktrees/<task>-base` is gone, recreate it detached
   at the recorded base SHA. `issue.md` and its worker copy may be re-frozen
   or re-copied only with identical content. Worker sessions from the earlier
-  run are finished: dispatch new ones, each with its own run record.
+  run are finished: dispatch new ones, each with its own run record. Before
+  review, final checks and any validation, run the
+  [base sync](#base-freshness) so a moved `origin/<default>` does not by
+  itself force starting over.
 - **Start over** under a new task name (`issue-<N>-2`, `issue-<N>-3`, …),
   with a new worktree, branch and freshly fetched base, when the user asks
   to start over, the frozen text or included comments must change, the
@@ -181,6 +184,55 @@ never deleted. Before intake, run `task_state show` (exit 2 means no state).
    dispatch there. Take `delegate`'s base-checkout snapshot only after the
    warm-up. The warm-ups and the commit (step 7) are the only places you run
    the prefix yourself.
+
+### Base freshness
+
+Before the final review, final checks and any live validation, the task
+branch contains a freshly fetched `origin/<default>`. Run the base sync from
+the task worktree:
+
+```sh
+python3 "<kit>/scripts/pipeline.py" base-sync --repo <owner>/<repo> \
+  --task <task> --checkout <checkout> --worktree .worktrees/<task> \
+  --base-branch <default>
+```
+
+When `origin` is an SSH remote on `github.com`, run the
+[SSH channel check](references/publishing.md#check-the-ssh-channel) before
+this fetch. `base-sync` fetches `origin/<default>` in the checkout and
+records a `base-sync` event with the fetched `base`, the task branch's
+`previous`/`head` commits and tree and whether it `updated` the branch. It
+fails and records nothing on a failed fetch, a detached task worktree, a
+task branch equal to the default branch, or a base-branch mismatch. It never
+amends, rebases, resets or force-pushes a commit: when the task branch has
+no commits beyond its old base it fast-forwards to the fetched base; when it
+has commits the fetched base is merged into the task branch as a merge
+commit. Uncommitted work is integrated by a three-way merge (`git
+merge-tree`, no worktree change) so non-overlapping edits, including another
+hunk of a file the fetched base also changed, are kept as uncommitted work
+over the synced branch. The merged work appears unstaged/untracked relative
+to the new branch head. On a true conflict, it exits non-zero with the
+branch, index and worktree left as they were: stop, report the conflict and
+ask rather than resolving it by rewriting commits. The previous task head
+and the fetched base must both remain ancestors of the new head.
+
+Run `base-sync` before `review-prep` (step 4.1) and again before
+`validate-prep` (step 6.2); also before treating the implementer's manifest
+check as the final check. It is fine to record an `updated: false` sync: a
+no-op sync leaves the tree identical and does not stale evidence taken
+before it. If it reports `updated: true`, evidence from before the sync is
+stale for the new tree: do not reuse the earlier snapshots, checks, risk
+route, review or validation. Rerun the manifest check on the synced task
+worktree (a continuation or fix turn for the implementer if needed, per the
+worker turn rules), take a new snapshot, route risk and review the new
+snapshot, and validate only the new approved snapshot. A sync after a review
+or check invalidates its evidence only when it updates the tree;
+`task_state.py missing` requires a base sync before the final review, and
+requires the last review, a passing check and any validation evidence to be
+after the latest sync that updated the tree. After a sync, use the latest
+`base_sync.base` from `task_state.py show` as the base SHA for the review
+risk route and packet so the diff excludes upstream base commits; the
+recorded task `base` stays the starting base.
 
 ## 3. Implement
 
@@ -306,8 +358,9 @@ still missing, stop and ask.
 
 ## 4. Review
 
-1. Prepare the review worktree at the latest implement turn's snapshot
-   (step 3.4) in one call:
+1. Run the [base sync](#base-freshness) first and discard evidence from
+   before any sync that updated the tree (step 2). Then prepare the review
+   worktree at the latest implement turn's snapshot (step 3.4) in one call:
 
    ```sh
    python3 "<kit>/scripts/pipeline.py" review-prep --repo <owner>/<repo> \
@@ -495,8 +548,11 @@ activates only what the packet grants, and reports with `role: validate` and
    anything it does not cover — another host, a destructive step, a request
    only to take a look — stops and asks the user before dispatch. Never
    infer a grant; read the pointer.
-2. Validate exactly the approved tree in a detached worktree at the
-   approved snapshot, created and warmed in one call:
+2. Run the [base sync](#base-freshness) again before validation; if it
+   updates the tree, the approved snapshot is stale, so return to step 4 and
+   review the synced tree before validating. Validate exactly the approved
+   tree in a detached worktree at the approved snapshot, created and warmed
+   in one call:
 
    ```sh
    python3 "<kit>/scripts/pipeline.py" validate-prep --repo <owner>/<repo> \
@@ -616,6 +672,8 @@ refusal means something wrote to it: keep it and report its
 ## Where this stops and asks
 
 - The request is inspection only; or the issue is stale / already satisfied.
+- A base sync fails or conflicts and cannot integrate the fetched base or
+  uncommitted work without rewriting commits.
 - Earlier task state exists and it is unclear whether to resume or start
   over.
 - The manifest lacks a field this skill needs that has no v2 default (or

@@ -162,7 +162,32 @@ class TaskStateTests(unittest.TestCase):
             stdin="Issue title\n\nIssue body\n\nComment cmt_1\n",
         )
 
-    def prelude(self):
+    def base_sync(
+        self,
+        updated=False,
+        base=BASE,
+        previous=BASE,
+        head=BASE,
+        tree=TREE,
+        branch="main",
+    ):
+        log = self.root / "owner" / "repo" / TASK / "events.jsonl"
+        event = {
+            "at": "2026-01-01T00:00:00Z",
+            "event": "base-sync",
+            "branch": branch,
+            "task_branch": "issue-1-task",
+            "base": base,
+            "previous": previous,
+            "head": head,
+            "tree": tree,
+            "updated": updated,
+        }
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(event) + "\n")
+        return event
+
+    def prelude(self, sync=True):
         self.init_task()
         self.freeze_task()
         for phase in ("implement", "review", "validate", "publish"):
@@ -175,6 +200,8 @@ class TaskStateTests(unittest.TestCase):
                 "--repo-commit",
                 BASE,
             )
+        if sync:
+            self.base_sync()
 
     @staticmethod
     def block(
@@ -362,6 +389,59 @@ class TaskStateTests(unittest.TestCase):
     def test_full_task_without_validation_is_complete(self):
         self.full_task(validate=False)
         self.assert_complete()
+
+    # -- base freshness -------------------------------------------------------
+
+    def test_missing_requires_a_base_sync_before_final_evidence(self):
+        self.prelude(sync=False)
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.check("implement", 0, head=SNAP)
+        self.session("review", "conv_2", "critic", "APPROVE", head=SNAP)
+        self.finish()
+        joined = self.missing_text()
+        self.assertIn("base sync before final review, checks and validation", joined)
+        self.base_sync()
+        joined = self.missing_text()
+        self.assertNotIn("base sync before final review, checks and validation", joined)
+        self.assertIn("base sync before the final review", joined)
+        self.assertNotIn("review session after the base sync", joined)
+        self.assertNotIn("passing check after the base sync", joined)
+        self.check("implement", 0, head=SNAP)
+        self.session("review", "conv_3", "critic", "APPROVE", head=SNAP)
+        self.assert_complete()
+
+    def test_noop_base_syncs_do_not_stale_checks_review_or_validation(self):
+        self.prelude(sync=False)
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.check("implement", 0, head=SNAP)
+        self.base_sync(updated=False)
+        self.session("review", "conv_2", "critic", "APPROVE", head=SNAP)
+        self.base_sync(updated=False)
+        self.check("validate", 0, command="deploy dev-1")
+        self.session("validate", "conv_5", "builder", "DONE", head=SNAP)
+        self.finish()
+        self.assert_complete()
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual([sync["updated"] for sync in shown["base_syncs"]], [False, False])
+
+    def test_base_sync_after_evidence_invalidates_checks_review_and_validation(self):
+        self.full_task()
+        self.assert_complete()
+        self.base_sync(
+            updated=True,
+            base=OTHER_TREE,
+            previous=SNAP,
+            head=OTHER_TREE,
+            tree=OTHER_TREE,
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["base_sync"]["updated"], True)
+        self.assertEqual(shown["base_sync"]["head"], OTHER_TREE)
+        self.assertEqual(len(shown["base_syncs"]), 2)
+        joined = self.missing_text()
+        self.assertIn("review session after the base sync", joined)
+        self.assertIn("passing check after the base sync", joined)
+        self.assertIn("validation evidence after the base sync", joined)
 
     def test_missing_on_partial_task(self):
         self.init_task()
