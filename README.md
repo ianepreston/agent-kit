@@ -70,11 +70,12 @@ Design and order of work: ianepreston/nixos#1491.
   `readiness`, `repo`, `publish.account`, `labels.operator_required`,
   `preflight` and `claims.build` for `factory`. Version 1 manifests still
   work for `delegate`.
-- `skills/issue-pipeline/references/`: publication rules
+- `skills/issue-pipeline/references/`: publication rules and base freshness
   (`publishing.md`), risk routing, review packet and delta-review rules
   (`review.md`), and task state layout, CLI and prep helpers (`state.md`).
-- `skills/factory/references/`: batch state, claims, slots, pairing and caps
-  (`queue.md`), the `build` slot, covered-command grant and the build-claim
+- `skills/factory/references/`: batch state, claims, slots, pairing, caps
+  and queued stops for unmerged batch PR dependencies (`queue.md`), the
+  `build` slot, covered-command grant and the build-claim
   section of every worker packet (`build-claim.md`),
   the serialized `validation` slot, current preflight and release rule
   (`validation.md`), statuses, decision packets, resume and PR-state reconcile
@@ -99,11 +100,13 @@ Design and order of work: ianepreston/nixos#1491.
   procedures (`procedure`/`procedures`), risk-route results
   (`risk`), checks with exit statuses,
   operator-run validation events with role `operator`, command, exit status,
-  head SHA and optional note, every dispatched worker session and its run
-  record and verdict with its optional `cause` (`boot-failure` for a worker
-  that could not boot, `quota-exhausted` for an implementer turn that failed
-  on the Claude usage window; from a report file with `run --from-report` or
-  `record-turn`, optionally importing its `checks:` lines), escalations
+  head SHA and optional note, base syncs (`base-sync` events with fetched
+  base, previous/head commits, tree and whether updated), every dispatched
+  worker session and its run record and verdict with its optional `cause`
+  (`boot-failure` for a worker that could not boot, `quota-exhausted` for an
+  implementer turn that failed on the Claude usage window; from a report
+  file with `run --from-report` or `record-turn`, optionally importing its
+  `checks:` lines), escalations
   (also with `dispatch --escalate-*`), shared-hook outcomes, the task's
   share of the conductor session usage (the session snapshot minus its
   latest earlier snapshot in the repo's task logs) with the conductor share
@@ -112,13 +115,17 @@ Design and order of work: ianepreston/nixos#1491.
   `state/tasks/<owner>/<repo>/<task>/`, with `show` and `missing`
   subcommands (`missing` also checks that every session has its run record,
   the last review approved the final change, each escalation's trigger is on
-  record, and a published task has a usage event). `scripts/task_state_test.py`
-  tests it.
+  record, a base sync precedes the final review and review/check/validation
+  evidence follows any sync that updated the tree, and a published task has
+  a usage event).
+  `scripts/task_state_test.py` tests it.
 - `scripts/batch_state.py`: records factory batch state (plan metadata, batch
   and child caps, user-recorded parallel pairs, `issue:<n>` claims and task
   names, the one `build` and one `validation` slot claims with their release
   rules and covered-command grants, per-issue statuses with resume
-  conditions, supervisor takeover, `gh` PR-state reconcile input,
+  conditions (including stopping a `queued` issue for a dependency on an
+  unmerged batch PR and resuming it to `queued`), supervisor takeover, `gh`
+  PR-state reconcile input,
   ready-to-merge evidence per head SHA, gate evaluation including the task's
   risk-route backup verification flag and note, conductor usage with
   the conductor share split from the claimed tasks' worker run records where
@@ -150,7 +157,10 @@ Design and order of work: ianepreston/nixos#1491.
   it for errors they report or record.
 - `scripts/pipeline.py`: composite prep helpers the conductor runs from its
   shell: `task-prep` (task and procedure worktrees, base record, task
-  worktree warm-up), `warm-up` (shared-hooks hash before/after, dev-env
+  worktree warm-up), `base-sync` (fetch `origin/<default>`, fast-forward or
+  merge it into the task branch and integrate uncommitted work by a
+  three-way merge without rewriting commits, recording a `base-sync`
+  event), `warm-up` (shared-hooks hash before/after, dev-env
   entry, hooks record), `snapshot` (snapshot SHA and tree of a worktree's
   uncommitted work), `review-prep` (review worktree at a snapshot, warm-up,
   snapshot SHA and tree) and `validate-prep` (detached validate worktree,

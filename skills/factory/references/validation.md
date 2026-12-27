@@ -30,6 +30,15 @@ The slot does not replace the repo's own checks or grants: read the repo's
 `AGENTS.md` through the manifest's `grants` pointer and dispatch only what
 the user's request covers.
 
+Before any live validation, the task branch contains a freshly fetched
+`origin/<default>` per
+[issue-pipeline base freshness](../../issue-pipeline/SKILL.md#base-freshness):
+run `pipeline.py base-sync` before `validate-prep` and before claiming the
+slot. If the sync updates the tree, the approved snapshot, its preflight and
+all earlier evidence are stale; return to review on the new tree first. A
+no-op sync (`updated: false`) leaves the approved tree unchanged. Never
+amend, rebase or force-push a published commit during the sync.
+
 ## Current preflight report before each live run
 
 Before each live validation run, not once per batch, the validate worker must

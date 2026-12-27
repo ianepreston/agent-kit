@@ -144,8 +144,18 @@ infer these choices from issue text, comments or a missing reply.
    [Takeover and resume](#takeover-and-resume).
 2. **Issues and triage order.** Read each candidate with
    `gh issue view <N> --repo <owner>/<repo> --json number,title,body,comments,url,labels,state`.
-   Skip closed, already satisfied, and issues carrying the manifest's
-   `labels.operator_required` label; tell the user which you skipped and why.
+   Skip closed, already satisfied, and operator-bound issues; tell the user
+   which you skipped and why, quoting the label or the stated validation
+   needs. An issue is operator-bound when either:
+   - it carries the manifest's `labels.operator_required` label (when the
+     manifest sets one); or
+   - its stated validation needs, in its `Validation needs` line (or other
+     stated validation needs in the issue body or comments), require
+     operator key touches (for example touching, loading, unlocking or
+     providing an SSH, signing, deploy or hardware key) or secrets changes
+     (for example adding, editing, rotating or decrypting secrets such as
+     sops/age files, tokens or credentials). Skip it even when it has no
+     operator label and the manifest sets no `labels.operator_required`.
    Ask which issues the batch contains and in what order. If the user gives no
    order, use the repo's documented priority from `AGENTS.md` and its
    procedures; if none is documented, propose an order (for example ascending
@@ -196,6 +206,34 @@ stopped or skipped), or beside another `running` issue when the child cap
 allows it and the user recorded a pair between them. A stopped or published
 issue does not occupy a lane.
 
+**Do not start an issue that depends on or overlaps an unmerged PR from
+the batch.** Define an unmerged batch PR by PR state, not issue status: any
+batch issue with a recorded PR whose latest reconciled state (`pr-state`/
+`gh pr view`, recorded with `batch_state.py pr-state`) is not `merged` —
+whether the issue is `done`, `published`, `skipped` or stopped while
+`published`, including a `done` issue whose PR the user defers or declines
+to merge. If no reconciled state is recorded yet, read it with `gh pr view`
+and record `pr-state` before deciding; an unrecorded state is not evidence
+of merge.
+Before claiming a queued issue, check whether it depends on or overlaps one
+of those PRs: its issue text or linked issues name that issue/PR, or the
+changes it expects to make overlap that PR's files (compare with its issue
+text and the PR's changed files from `gh pr diff <pr-url> --name-only`). Do
+not claim or drive it, and do not stack branches or cherry-pick pending PRs.
+Record it stopped as `blocked` with a resume condition naming that PR:
+
+```sh
+python3 "<kit>/scripts/batch_state.py" stop --repo <owner>/<repo> \
+  --batch <batch> --issue <N> --status blocked \
+  --resume-condition "PR <url> is merged"
+```
+
+`stop` accepts a `queued` issue for this; its `stopped_from` is `queued`.
+Repeat its decision packet in the handoff. Resume it only when `gh pr view`
+shows that PR merged (reconcile the earlier issue with `pr-state` and
+`done` first if needed); `resume` returns it to `queued` so the loop may
+claim it. If the earlier PR closed unmerged, ask the user before resuming.
+
 1. **Claim a queued issue.** Choose its `issue-pipeline` task name `<task>`
    (short and stable, for example `issue-<N>`) and record the claim
    `issue:<N>`:
@@ -218,9 +256,19 @@ issue does not occupy a lane.
    `issue-pipeline`; paired parallel issues may have one active turn per
    `running` issue concurrently with per-turn waiting and base-checkout
    attribution as in [Parallel turns and waiting](#parallel-turns-and-waiting),
-   still within `spawn_bounds`. Factory adds three gates inside that run, at
+   still within `spawn_bounds`. Factory adds these gates inside that run, at
    fixed places:
 
+   - **Base freshness, at `issue-pipeline` step 4 (review) and step 6
+     (validate).** The task branch contains a freshly fetched
+     `origin/<default>` before the final review, final checks and any live
+     validation, using `issue-pipeline`'s
+     [base freshness](../issue-pipeline/SKILL.md#base-freshness) and
+     `pipeline.py base-sync`. Never amend, rebase or force-push a published
+     commit. If the sync changes the tree, evidence from before it
+     (snapshots, checks, review, validation) is stale and must not be reused
+     for the new tree; rerun checks and review before validation and
+     publication.
    - **Build claim, around every command covered by `claims.build`.** The
      manifest's `claims.build` globs and excludes decide which commands need
      the batch's one `build` slot; when `claims.build` is absent no command is
@@ -334,9 +382,10 @@ issue does not occupy a lane.
      validation, a reached correction/fix-cycle cap, or a missing
      precondition).
 
-   `stop` is accepted for a `running` or `published` issue, records that
-   pre-stop status, and refuses an empty condition; `resume` restores it, so
-   a published issue returns to the ready-to-merge gate. The condition must be something a later session can check
+   `stop` is accepted for a `queued`, `running` or `published` issue,
+   records that pre-stop status, and refuses an empty condition; `resume`
+   restores it, so a queued issue returns to queued, and a published issue
+   returns to the ready-to-merge gate. The condition must be something a later session can check
    from the user's answer or recorded evidence, not "retry later". Write a
    decision packet for the user per [resume](references/resume.md#decision-packets).
    No reply is not a choice: never resume an `awaiting_decision` issue without
@@ -490,6 +539,10 @@ unasked. Leave worktrees as `issue-pipeline` leaves them.
   intake recorded a different plan.
 - The manifest's `preflight` fails or is not reported before live validation;
   the active `gh` login is not the manifest's `publish.account`.
+- A base sync fails or leaves a conflict: report it and ask instead of
+  rewriting commits or continuing on a stale base. An issue depending on or
+  overlapping an unmerged batch PR is stopped `blocked` with a resume
+  condition naming that PR; if that PR closed unmerged, ask.
 - A covered command is refused a build-claim grant in its grantable form or
   cannot be restated in it, a worker ran a covered
   command without one, the build or validation

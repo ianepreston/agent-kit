@@ -39,6 +39,22 @@ prints JSON on stdout. Task commands accept `--root`, `--repo` and `--task`.
   task worktree and records the hooks outcome. It refuses an existing base,
   an existing worktree path, or a `<branch>` equal to `--base-branch`.
   Prints the worktree paths, base and hooks outcome.
+- `base-sync --repo --task --checkout <checkout> [--worktree
+  .worktrees/<task>] [--base-branch <default>]` fetches
+  `origin/<default>` in the checkout, checks it exits 0, and makes the task
+  branch contain the fetched base without rewriting commits: it
+  fast-forwards a branch still at its old base or merges the fetched base
+  into a branch that has task commits. Uncommitted work is integrated by a
+  three-way merge (`git merge-tree`), so non-overlapping edits in a file the
+  base also changed are kept as unstaged/untracked work over the synced
+  branch. It refuses a detached or default-branch worktree, a base-branch
+  mismatch, a failed fetch or a true conflict, leaving the branch, index and
+  worktree as they were. It records a `base-sync` event (`branch`,
+  `task_branch`, `base`, `previous`, `head`, `tree`, `updated`) and prints
+  the same fields with `worktree`; an up-to-date branch is still recorded,
+  with `updated: false`. Run it before the final review, final checks and any
+  live validation ([base freshness](../SKILL.md#base-freshness)); a sync that
+  updates the tree invalidates evidence from before it.
 - `warm-up --worktree <path> --prefix "<command_prefix>" [--repo --task]`
   hashes the shared hooks directory before and after
   `(<command_prefix> true)` in the worktree, records one `hooks` event with
@@ -417,8 +433,11 @@ task_state.py show --repo <owner>/<repo> --task <task>
 Replays `events.jsonl` into one JSON summary: `base`, `issue`, `inputs`,
 `procedures`, `checks`, `operator_validations`, `runs` (one per session,
 with `verdict` and `cause`), `escalations`, `hooks` (each in order with
-`step`, `worktree`, `outcome`, `changed`), `risk` (latest route result with
-`base`, `snapshot`, `level`, `backup`, `rules`, `matched`), `usage` (latest
+`step`, `worktree`, `outcome`, `changed`), `base_syncs` (each in order with
+`seq`, `branch`, `task_branch`, `base`, `previous`, `head`, `tree`,
+`updated`) and `base_sync` (the latest, or null), `risk` (latest route
+result with `base`, `snapshot`, `level`, `backup`, `rules`, `matched`),
+`usage` (latest
 event with `session`, `baseline`, `cumulative`, `total`, `by_model` including
 `workers`/`conductor`, `notes`), `head`, `publish` and `events`. Exits 2 if
 the task does not exist.
@@ -444,6 +463,12 @@ exist. It checks:
   commits (and any recorded `validate`/`publish` procedure);
 - at least one check with a command and exit status; every check has an
   exit status or deferral reason;
+- a `base-sync` before the final review, and when any sync reported
+  `updated: true`, a passing implement check, the last review session and
+  any validation evidence (validate checks, validate runs,
+  `operator-validation`) after the latest such sync; evidence recorded before
+  an updating sync is not reused for the new tree, while an `updated: false`
+  no-op sync does not stale it;
 - every run record has all `AGENT-KIT-RUN` fields, valid `resolved`,
   phase, valid verdict for that phase, parseable `escalations`, and a valid
   `cause` only when the verdict is `BLOCKED`;

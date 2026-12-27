@@ -13,7 +13,7 @@ reconciliation. Batch state commands and their refusals are in
 | `running` | claimed and active; occupies one child-cap lane | `claim` when a lane and any recorded pair allow it, `resume` of an issue stopped while `running` | drive `issue-pipeline`; it must reach `stop` or `publish` |
 | `awaiting_decision` | stopped for a material user decision | `stop --status awaiting_decision` | `resume` after the user answers |
 | `awaiting_manual` | stopped for an operator action, access, grant or manual command | `stop --status awaiting_manual` | `resume` after the operator's result is observed and recorded |
-| `blocked` | cannot proceed (failed/degraded validation, cap reached, missing precondition) | `stop --status blocked` | `resume` after the recorded blocker is resolved |
+| `blocked` | cannot proceed (failed/degraded validation, cap reached, missing precondition, dependency on an unmerged batch PR) | `stop --status blocked` from `queued`, `running` or `published` | `resume` after the recorded blocker is resolved; a `queued` issue returns to `queued` |
 | `published` | PR opened by `issue-pipeline` | `publish`, `resume` of an issue stopped while `published` | run the ready-to-merge gate; `done`, or `stop` if the PR needs attention |
 | `done` | complete (gate passed, or reconcile shows merged) | `done` | terminal |
 | `skipped` | not worked | `skip` | terminal |
@@ -24,11 +24,15 @@ reported result or recorded evidence (for example, "user chooses option A or
 B", "operator reports the live validation command exited 0", "PR head is back
 at the published head"). Do not write a vague condition such as "retry later".
 `batch_state.py resume` restores the status the issue had when it stopped
-(`running` or `published`, recorded on the stop as `from`). It refuses an
-issue that is not stopped, an issue with no recorded condition (including a
-log missing it), and resuming an issue stopped while `running` when the child
-cap is reached or it is not paired with every other running issue. A paired
-issue may resume beside its paired issue within the child cap.
+(`queued`, `running` or `published`, recorded on the stop as `from`). It
+refuses an issue that is not stopped, an issue with no recorded condition
+(including a log missing it), and resuming an issue stopped while `running`
+when the child cap is reached or it is not paired with every other running
+issue. A paired issue may resume beside its paired issue within the child
+cap. An issue stopped from `queued` for a dependency on an unmerged PR from
+the batch returns to `queued`, not `running`, and is claimed only when its
+turn in the loop comes and the condition naming that PR is met (for example
+`pr-state`/`done` shows it merged).
 
 ## Decision packets
 
@@ -69,8 +73,9 @@ inference.
    another issue is `running` without a recorded pair and room under the
    child cap, wait for that issue to finish; do not resume in parallel unless
    the pair was recorded at intake and the child cap allows it. An issue
-   stopped while `published` does not occupy a child-cap lane and can be
-   resumed while another issue runs.
+   stopped while `queued` or `published` does not occupy a child-cap lane and
+   can be resumed while another issue runs; a resumed `queued` issue waits to
+   be claimed in loop order.
 4. Record `batch_state.py resume --issue <N>` only after the condition is met.
    It restores the pre-stop status and keeps the condition as
    `last_resume_condition`.
