@@ -364,7 +364,9 @@ Do not trust the roster or `tiers.env` for what ran: a session can run on a
 different model than its agent names. For each worker session:
 
 - `sys_session_get_info(session_id=…, include_usage=true)`: `model`,
-  `reasoning_effort`, per-model usage and cost.
+  `reasoning_effort`, per-model usage and cost. Write `default` as the
+  resolved effort when `reasoning_effort` is absent (`opencode-native` with
+  `default` effort applies no variant).
 - `sys_agent_get(session_id=…)`: agent name, version, harness, and the
   description, whose `agent-kit <commit> dirty=<bool>; role …; tier …`
   record says what install put there.
@@ -373,8 +375,13 @@ Fill the run record ([format](references/report.md#run-record)) from your
 session checks and the worker's report file, and compare it with the roster
 row. A different model, effort or harness is a **mismatch**: put it first in
 your report, because the result came from a different worker than intended.
-Write the run record to your session journal (`sys_journal_write_note`) as
-well.
+For `opencode-native`, the roster model carries the applied `#<effort>`
+variant suffix (or no suffix for `default`), while the session may report the
+same base model without the suffix; a resolved model that is the intended
+model's base, with a suffix matching the intended effort when a suffix is
+present, is the same model and not a mismatch. An absent resolved effort and
+`default` are the same. Write the run record to your session journal
+(`sys_journal_write_note`) as well.
 
 ## 8. Report and clean up
 

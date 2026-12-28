@@ -324,7 +324,9 @@ The run record fields are all required: `task`, `session`, `agent`,
 `agent-kit`, `intended`, `resolved`, `usage`, `mismatch`, `procedure`,
 `repo`, `refs`, `corrections`, `base-checkout`, `escalations`. `resolved`
 must be `<harness> <model> effort <effort>` from the session info, not the
-tier file; `escalations` is `none` or `<from> -> <to>: <trigger>; ...`.
+tier file; write `default` for the effort when the session reports no
+`reasoning_effort` (`opencode-native` with `default` effort).
+`escalations` is `none` or `<from> -> <to>: <trigger>; ...`.
 Record again after every later turn of the same session (a correction,
 continuation or fix turn): `show` keeps the latest record per session with
 `updates` counting replacements, and `events.jsonl` keeps every version.
