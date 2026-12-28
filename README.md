@@ -319,9 +319,11 @@ The preflight checks, for each tier in use, that:
 - the harness is `true` in the server's `configured_harnesses` for this host;
 - the effort is in Omnigent's vocabulary, with `default` also allowed on
   `opencode-native` (meaning no variant);
-- the base model resolves: it must be listed by `opencode models` for
-  opencode harnesses, or pass a one-turn `claude -p --model` smoke run for
-  Claude harnesses;
+- the base model resolves: it must be listed by `opencode models
+  --standalone` for opencode harnesses, or pass a one-turn `claude -p
+  --model` smoke run for Claude harnesses. `--standalone` runs a private
+  server instead of using the managed opencode background service, so a
+  host-level service port conflict does not block preflight;
 - on `opencode-native`, a non-`default` effort is separately checked against
   the variants OpenCode offers for that model. If the model has no matching
   variant, the tier fails preflight; use an offered variant or `default`.

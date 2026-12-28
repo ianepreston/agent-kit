@@ -158,8 +158,8 @@ check_model() {
   local harness=$1 model=$2
   case "$harness" in
     opencode-native|opencode)
-      opencode --standalone models 2>/dev/null | grep -qxF -- "$model" \
-        || { echo "'$model' is not in \`opencode models\`"; return 1; } ;;
+      opencode models --standalone 2>/dev/null | grep -qxF -- "$model" \
+        || { echo "'$model' is not in \`opencode models --standalone\`"; return 1; } ;;
     claude-native|claude-sdk|claude)
       local out
       out=$(cd "$(mktemp -d)" && timeout 180 claude -p --model "$model" \

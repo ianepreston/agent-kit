@@ -22,6 +22,7 @@ class InstallTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.capture = self.root / "captured"
         self.log = self.root / "omnigent.log"
+        self.opencode_log = self.root / "opencode.log"
         (self.kit / "scripts").mkdir(parents=True)
         (self.kit / "agents").mkdir()
         self.bin.mkdir()
@@ -32,6 +33,7 @@ class InstallTests(unittest.TestCase):
         self.env = dict(os.environ)
         self.env["PATH"] = str(self.bin) + os.pathsep + self.env.get("PATH", "")
         self.env["STUB_OMNIGENT_LOG"] = str(self.log)
+        self.env["STUB_OPENCODE_LOG"] = str(self.opencode_log)
         self.env["STUB_CAPTURE_DIR"] = str(self.capture)
         self.env["STUB_OPENCODE_MODELS"] = (
             MODEL_A + "\n" + MODEL_B + "\n"
@@ -93,10 +95,15 @@ sys.exit(1)
             f"""#!{sys.executable}
 import os, sys
 args = sys.argv[1:]
-if "models" in args:
-    print(os.environ.get("STUB_OPENCODE_MODELS", ""))
-    sys.exit(0)
-sys.exit(1)
+log = os.environ.get("STUB_OPENCODE_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(" ".join(args) + "\\n")
+if args != ["models", "--standalone"]:
+    print("managed opencode service unavailable", file=sys.stderr)
+    sys.exit(1)
+print(os.environ.get("STUB_OPENCODE_MODELS", ""))
+sys.exit(0)
 """,
             encoding="utf-8",
         )
@@ -229,6 +236,42 @@ BUILD_VENDOR=test-vendor
         self.assertNotEqual(process.returncode, 0)
         self.assertIn("not a variant", process.stderr)
         self.assertIn("offered: low, high, max", process.stderr)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.capture.iterdir()), [])
+        self.assertFalse((self.kit / "state").exists())
+
+    def test_opencode_preflight_uses_standalone_model_listing(self):
+        process = self.run_install("--dry-run")
+        self.assertEqual(
+            process.returncode,
+            0,
+            f"stdout: {process.stdout}\nstderr: {process.stderr}",
+        )
+        self.assertIn(
+            f"preflight: ok   tier build: opencode-native {MODEL_A}#high effort high",
+            process.stdout,
+        )
+        self.assertEqual(
+            self.opencode_log.read_text(encoding="utf-8").splitlines(),
+            ["models --standalone"],
+        )
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.capture.iterdir()), [])
+        self.assertFalse((self.kit / "state").exists())
+
+    def test_missing_opencode_model_fails_preflight_before_any_change(self):
+        self.env["STUB_OPENCODE_MODELS"] = MODEL_B + "\n"
+        process = self.run_install()
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn(
+            f"tier build: model {MODEL_A} on opencode-native: '{MODEL_A}' "
+            "is not in `opencode models --standalone`",
+            process.stderr,
+        )
+        self.assertEqual(
+            self.opencode_log.read_text(encoding="utf-8").splitlines(),
+            ["models --standalone"],
+        )
         self.assertFalse(self.log.exists())
         self.assertEqual(list(self.capture.iterdir()), [])
         self.assertFalse((self.kit / "state").exists())
