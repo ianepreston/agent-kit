@@ -5,12 +5,14 @@ agent-kit's prompts and skills name a **phase**; the manifest maps it to the
 repo's own procedure. An eval can then supply a different procedure layer
 on top of older code without touching agent-kit.
 
-`delegate` reads `version`, `agents_md` and `phases`, and
-`dev_environment.command_prefix` when a packet runs a command under it.
+`delegate` reads `version`, `agents_md` and `phases`, the optional `inspect`
+section for scout host inspection, and `dev_environment.command_prefix` when a
+packet runs a command under it.
 `issue-pipeline` also
 needs `grants`, `check`, `dev_environment`, `validation_host` and
 `phases.publish`; it reads the optional `risk` section through
-`scripts/risk_route.py`. `scope` reads `agents_md` and `phases.scope`.
+`scripts/risk_route.py`. `scope` reads `agents_md`, `phases.scope` and the
+optional `inspect` section.
 `factory` also reads `readiness`, `repo`,
 `publish.account`, `labels.operator_required`, `preflight` and
 `claims.build`; `issue-pipeline` run on its own does not apply those six. A version 1
@@ -19,8 +21,9 @@ manifest (only `version: 1`, `agents_md`, `phases`) still works with
 needs instead of guessing. In a v2 manifest, omitting `dev_environment` means
 plain `git commit` and omitting `validation_host` means the repo has no dev
 validation host; a missing phase means no procedure, so the conductor asks.
-The `factory`, `risk` and `claims` fields are optional v2 fields; omitting one
-keeps its stated default, and no `version` bump is needed.
+The `factory`, `risk`, `claims` and `inspect` fields are optional v2 fields;
+omitting one keeps its stated default, and no `version` bump is needed. A
+missing `inspect` section means no host inspection.
 
 Readers ignore fields they do not know.
 
@@ -41,6 +44,9 @@ dev_environment:                 # prefix for commits in a fresh worktree
   command_prefix: devbox run --
   apply_to_check: false          # true: also prefix check.command
 validation_host: dev-1           # the dev host for the validate phase
+inspect:                         # optional: read-only host inspection for scouts
+  procedure: skills/inspect/SKILL.md # repo path to the inspection procedure
+  hosts: [dev-1]                 # hosts a scout may inspect when granted
 repo: owner/name                 # optional: OWNER/NAME; default derived from origin
 publish:                         # optional: publication identity
   account: <gh-login>            # gh account publication commands must run as
@@ -119,6 +125,40 @@ risk:                            # optional: review-routing rules
 - `validation_host`: the dev host the `validate` phase deploys to and
   validates on. In a v2 manifest, omitting it means the repo has no dev
   validation host; ask if the validate procedure needs one.
+- `inspect`: optional mapping for read-only host inspection by a scout. Both
+  fields are required when the section is present: `procedure` is a repo path,
+  relative to the repo root, to the repo's host-inspection procedure (it names
+  the approved non-interactive access check and read-only query commands), and
+  `hosts` is a list of host names a scout may inspect. A missing section means
+  no host inspection.
+  - **Grant:** a host may be inspected only when it is in `inspect.hosts`, the
+    repo's authorization rules (`grants` and `AGENTS.md`) allow inspection of
+    it, and the scout's packet names it. Without all three, including a missing
+    section or an unlisted host, the conductor dispatches no host command for
+    it. Start with development hosts; add production only once the host itself
+    enforces read-only access, for example a restricted account with a fixed
+    command broker.
+  - **Access check:** before dispatch the conductor reads `inspect.procedure`
+    and runs its bounded, non-interactive access check for each granted host:
+    a timeout, bounded output, no prompt or TTY, and no new interactive
+    connection. When access needs a PIN, touch or a new connection, the
+    conductor asks the operator; if usable access remains unavailable, the
+    host is not granted and the query is deferred. Scouts never start
+    interactive authentication.
+  - **Read-only boundary:** the procedure and the scout prompt restrict
+    granted inspections to read-only queries with a timeout and bounded
+    output: no `sudo`, writes, restarts, activation, forwarding or secret
+    reads. This boundary is enforced by prompt, not by policy; `read_only_os`
+    and `blast_radius` do not make remote commands read-only.
+  - **Declared or running:** declared configuration comes from the repo or its
+    evaluator; the host supplies runtime state only.
+  - **Evidence and failure:** host evidence records the host, the exact
+    command, the UTC time, the query window and the deployed revision when
+    available, and says when that revision differs from the researched SHA.
+    An unreachable host is reported as unreadable, the scout continues with
+    repo evidence and lists the deferred query. Return the smallest useful
+    excerpt: host output reaches the scout's model provider and must be
+    checked before it enters a public issue.
 - `readiness`: optional mapping for the ready-to-merge gate. `generators` is a
   list of commands that regenerate checked-in files; each runs at the
   published head and must leave no diff. `affected_checks` is the repo's rule

@@ -36,7 +36,15 @@ Design and order of work: ianepreston/nixos#1491.
     does exactly the packet's question and reports every factual claim with
     a short verbatim excerpt and locator (`path:line` at the stated SHA, a
     command and its output, or a URL), inferences labelled as inference, and
-    empty, missing or unreadable sources stated explicitly. Its prompt
+    empty, missing or unreadable sources stated explicitly. When the
+    manifest's optional `inspect` section grants a host (listed, allowed by
+    repo authorization, named in the packet, and after the conductor's
+    bounded non-interactive access check), it may run read-only host queries
+    with timeouts and bounded output, no `sudo`, writes, restarts,
+    activation, forwarding or secret reads, and reports host evidence
+    (host, exact command, UTC time, query window, deployed revision and
+    difference from the researched SHA). That read-only boundary is
+    enforced by the prompt, not by policy. Its prompt
     allows exactly one write, the report file under
     `.worktrees/<task>.inputs/`, via shell quoted heredoc; that one-path
     limit is enforced by the prompt, not by `read_only_os` (which denies
@@ -84,6 +92,7 @@ Design and order of work: ianepreston/nixos#1491.
   optional `scope`), the
   check command and timeout, the dev-environment prefix for commits,
   the validation host, a `grants` pointer into `AGENTS.md`, the optional
+  `inspect` host-inspection procedure and host list for scouts, the optional
   `risk` routing rules for security and backup changes, and optional fields
   `readiness`, `repo`, `publish.account`, `labels.operator_required`,
   `preflight` and `claims.build` for `factory`. Version 1 manifests still
