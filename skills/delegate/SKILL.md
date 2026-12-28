@@ -288,7 +288,35 @@ from `sys_read_inbox`; when it is truncated or missing, read it with
   In `issue-pipeline`, record it with `task_state.py record-turn` as step 7
   and [issue-pipeline step 3.4](../issue-pipeline/SKILL.md#3-implement).
 - **Missing or incomplete report file** (absent, or incomplete/invalid
-  `FACTORY-REPORT`): a missing report, handled below.
+  `FACTORY-REPORT`): a missing report, handled below, except when the turn
+  ended with the worker's own check still running.
+- **Turn ended with the worker's own check still running.** Check the turn's
+  last history items before treating it as a missing report: when the
+  worker's own check is still running in the background (a moved-to-background
+  tool result naming its process or task id, with no report after it), this
+  early end does not spend the one report continuation. Do not run the check
+  yourself. Wait for it to exit in bounded waits: find its PID from the
+  background result or the process list and run `timeout 590 tail
+  --pid=<pid> -f /dev/null` with the conductor's shell tool timeout above the
+  wait (`timeout: 600000` ms on opencode-native `shell`; `timeout: 600`
+  seconds on claude-sdk `sys_os_shell`), repeating if it returns while the
+  check is still running, and read the worker's history again only after a
+  wait returns, never in a polling loop. The wait is not a covered command
+  and needs no `build` grant; it leaves the worker's granted `run` string
+  unchanged. The check's background completion notice goes to the worker
+  session, not to you, and carries its real exit status. After the check
+  exits, first wait for the worker's own resumed turn under
+  [Wait for the turn](#wait-for-the-turn) (its completion notice, or a
+  fallback timer check showing whether it is running a resumed turn). If
+  none comes (a timer check shows it idle with no new history item after
+  the check exited), send one resume message to the **same** child asking it
+  to take the check's exit status
+  from its completion notice and write its full report and short final
+  message to the packet path; this bounded resume message is explicitly not
+  the one report continuation. Wait again under
+  [Wait for the turn](#wait-for-the-turn). Apply the missing-report rule,
+  including the one report continuation, only after that turn ends without a
+  valid report.
 - **`verdict: BLOCKED` from a packet mistake** (wrong path, missing input,
   wrong base or procedure): the worker did its job; fix the packet and send
   the correction to the **same** child (`sys_session_send(...,
