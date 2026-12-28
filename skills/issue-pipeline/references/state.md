@@ -287,6 +287,9 @@ usage-window failure alongside a `BLOCKED` verdict and is refused for any
 other verdict. A malformed or inconsistent report is
 refused with exit 2 and appends nothing. Use `run` for a session with no
 report file or to re-record the same report without importing checks again.
+Use `close` to record the session's close outcome per
+[`delegate` step 8](../../delegate/SKILL.md#8-report-and-clean-up) without
+re-recording the run.
 
 ### `run`
 
@@ -322,15 +325,37 @@ other verdict is refused); `show` exposes each run record's `cause`.
 
 The run record fields are all required: `task`, `session`, `agent`,
 `agent-kit`, `intended`, `resolved`, `usage`, `mismatch`, `procedure`,
-`repo`, `refs`, `corrections`, `base-checkout`, `escalations`. `resolved`
-must be `<harness> <model> effort <effort>` from the session info, not the
-tier file; write `default` for the effort when the session reports no
+`repo`, `refs`, `corrections`, `base-checkout`, `escalations`, `closed`.
+`resolved` must be `<harness> <model> effort <effort>` from the session info,
+not the tier file; write `default` for the effort when the session reports no
 `reasoning_effort` (`opencode-native` with `default` effort).
-`escalations` is `none` or `<from> -> <to>: <trigger>; ...`.
+`escalations` is `none` or `<from> -> <to>: <trigger>; ...`. `closed` is
+`yes (<reason>)` after `sys_session_close` closed the finished session or
+`no (<reason>)` when it stays open for a possible fix cycle or correction or
+the close failed (for example `no (fix cycle may continue)`,
+`no (close failed: TimeoutError)`); the reason must be non-empty.
 Record again after every later turn of the same session (a correction,
 continuation or fix turn): `show` keeps the latest record per session with
 `updates` counting replacements, and `events.jsonl` keeps every version.
-An escalation starts a new session with its own record.
+An escalation starts a new session with its own record. A `close` event
+updates the latest run record's `closed` field in place without counting an
+update or changing its `first_seq`, `last_seq`, verdict or `cause`.
+
+### `close`
+
+```sh
+task_state.py close --repo <owner>/<repo> --task <task> \
+  --session <conversation_id> --closed "yes (<reason>)"   # or "no (<reason>)"
+```
+
+Records a dispatched worker session's close outcome on its latest run record,
+per [`delegate` step 8](../../delegate/SKILL.md#8-report-and-clean-up).
+`--closed` takes `yes (<reason>)` after `sys_session_close` closed the
+session or `no (<reason>)` when the session stays open for a possible fix
+cycle or correction or the close failed; the reason must be non-empty. It
+refuses an undispatched session, a session with no run record, or a malformed
+value, appending nothing. Repeated calls update `closed` without replacing
+the run record, so turn ordering, verdict and `cause` are preserved.
 
 ### `escalation`
 
@@ -434,7 +459,8 @@ task_state.py show --repo <owner>/<repo> --task <task>
 
 Replays `events.jsonl` into one JSON summary: `base`, `issue`, `inputs`,
 `procedures`, `checks`, `operator_validations`, `runs` (one per session,
-with `verdict` and `cause`), `escalations`, `hooks` (each in order with
+with `verdict`, `cause` and its run record fields including `closed`),
+`escalations`, `hooks` (each in order with
 `step`, `worktree`, `outcome`, `changed`), `base_syncs` (each in order with
 `seq`, `branch`, `task_branch`, `base`, `previous`, `head`, `tree`,
 `updated`) and `base_sync` (the latest, or null), `risk` (latest route
@@ -471,9 +497,10 @@ exist. It checks:
   `operator-validation`) after the latest such sync; evidence recorded before
   an updating sync is not reused for the new tree, while an `updated: false`
   no-op sync does not stale it;
-- every run record has all `AGENT-KIT-RUN` fields, valid `resolved`,
-  phase, valid verdict for that phase, parseable `escalations`, and a valid
-  `cause` only when the verdict is `BLOCKED`;
+- every run record has all `AGENT-KIT-RUN` fields, valid `resolved` and
+  `closed` (`yes (<reason>)` or `no (<reason>)`), phase, valid verdict for
+  that phase, parseable `escalations`, and a valid `cause` only when the
+  verdict is `BLOCKED`;
 - every dispatched session has a run record and every run record belongs
   to a dispatched session; at least one `implement` and one `review`
   session; a `validate` session when validate checks exist, and a validate

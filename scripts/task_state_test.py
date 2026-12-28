@@ -83,6 +83,7 @@ refs: fetched; head verified via git
 corrections: none
 base-checkout: unchanged
 escalations: none
+closed: yes (final report collected)
 END-AGENT-KIT-RUN
 ```""" % (BASE, BASE)
 
@@ -205,7 +206,13 @@ class TaskStateTests(unittest.TestCase):
 
     @staticmethod
     def block(
-        session, agent, escalations="none", head="none", corrections="none", usage=None
+        session,
+        agent,
+        escalations="none",
+        head="none",
+        corrections="none",
+        usage=None,
+        closed="yes (final report collected)",
     ):
         text = (
             RUN_BLOCK.replace("session: conv_1 ", f"session: {session} ")
@@ -213,6 +220,7 @@ class TaskStateTests(unittest.TestCase):
             .replace("escalations: none", f"escalations: {escalations}")
             .replace("head none", f"head {head}")
             .replace("corrections: none", f"corrections: {corrections}")
+            .replace("closed: yes (final report collected)", f"closed: {closed}")
         )
         if usage is not None:
             text = text.replace(
@@ -1544,7 +1552,24 @@ class TaskStateTests(unittest.TestCase):
         bad_escalations = RUN_BLOCK.replace(
             "escalations: none", "escalations: builder to builder-strong"
         )
-        for text in (missing_usage, unknown, bad_resolved, bad_escalations):
+        missing_closed = RUN_BLOCK.replace(
+            "closed: yes (final report collected)\n", ""
+        )
+        bad_closed = RUN_BLOCK.replace(
+            "closed: yes (final report collected)", "closed: maybe"
+        )
+        empty_closed_reason = RUN_BLOCK.replace(
+            "closed: yes (final report collected)", "closed: no ()"
+        )
+        for text in (
+            missing_usage,
+            unknown,
+            bad_resolved,
+            bad_escalations,
+            missing_closed,
+            bad_closed,
+            empty_closed_reason,
+        ):
             self.run_cli("run", "--verdict", "DONE", "--input", "-", stdin=text, expect=2)
         self.run_cli("run", "--verdict", "DONE", expect=2)
         self.run_cli("run", "--verdict", "DONE", "--input", "-", stdin=RUN_BLOCK)
@@ -1567,6 +1592,7 @@ class TaskStateTests(unittest.TestCase):
             "corrections": "none",
             "base-checkout": "unchanged",
             "escalations": "none",
+            "closed": "no (fix cycle may continue)",
         }
         args = []
         for key, value in fields.items():
@@ -1574,7 +1600,84 @@ class TaskStateTests(unittest.TestCase):
         self.run_cli("run", "--verdict", "DONE", *args)
         shown = json.loads(self.run_cli("show").stdout)
         self.assertEqual(shown["runs"][0]["resolved"], fields["resolved"])
+        self.assertEqual(shown["runs"][0]["closed"], fields["closed"])
         self.assertEqual(shown["runs"][0]["phase"], "implement")
+        self.run_cli(
+            "close",
+            "--session",
+            "conv_1",
+            "--closed",
+            "no (close failed: TimeoutError)",
+        )
+        shown = json.loads(self.run_cli("show").stdout)
+        self.assertEqual(shown["runs"][0]["closed"], "no (close failed: TimeoutError)")
+        self.assertNotIn("updates", shown["runs"][0])
+
+    def test_close_after_approving_review_keeps_review_ordering(self):
+        self.prelude()
+        self.session("implement", "conv_1", "builder", "DONE")
+        self.check("implement", 0, head=SNAP)
+        self.session("review", "conv_2", "critic", "APPROVE", head=SNAP)
+        self.run_cli(
+            "close",
+            "--session",
+            "conv_1",
+            "--closed",
+            "yes (final report collected)",
+        )
+        self.finish()
+        self.assert_complete()
+        runs = json.loads(self.run_cli("show").stdout)["runs"]
+        self.assertEqual(runs[0]["closed"], "yes (final report collected)")
+        self.assertNotIn("updates", runs[0])
+
+    def test_close_preserves_a_run_records_verdict_cause_and_fields(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        self.run_cli(
+            "run",
+            "--verdict",
+            "BLOCKED",
+            "--cause",
+            "quota-exhausted",
+            "--input",
+            "-",
+            stdin=self.block(
+                "conv_1", "builder", closed="no (closing after quota failure)"
+            ),
+        )
+        before = json.loads(self.run_cli("show").stdout)["runs"][0]
+        self.run_cli(
+            "close",
+            "--session",
+            "conv_1",
+            "--closed",
+            "yes (quota failure recorded)",
+        )
+        after = json.loads(self.run_cli("show").stdout)["runs"][0]
+        self.assertEqual(after["closed"], "yes (quota failure recorded)")
+        for key in ("verdict", "cause", "agent", "repo", "first_seq", "last_seq"):
+            self.assertEqual(after[key], before[key])
+
+    def test_close_validates_the_session_and_closed_value(self):
+        self.init_task()
+        self.dispatch("conv_1", "builder", "implement")
+        process = self.run_cli(
+            "close", "--session", "conv_1", "--closed", "yes (closed)", expect=2
+        )
+        self.assertIn("has no run record to close", process.stderr)
+        self.record("conv_1", "builder", "DONE")
+        self.run_cli(
+            "close", "--session", "conv_9", "--closed", "yes (closed)", expect=2
+        )
+        for bad in ("maybe", "yes", "no ()", "yes (   )"):
+            process = self.run_cli(
+                "close", "--session", "conv_1", "--closed", bad, expect=2
+            )
+            self.assertIn("--closed must be", process.stderr)
+        self.run_cli(
+            "close", "--session", "conv_1", "--closed", "yes (final report)"
+        )
 
     def test_later_run_record_for_a_session_replaces_the_earlier(self):
         self.init_task()

@@ -93,7 +93,10 @@ report and `FACTORY-REPORT` block go in the task's report file
 `.worktrees/<task>.inputs/<session>-report.md`, and the turn ends with the
 short final message; batch handoff reports per `delegate` and
 `issue-pipeline`. Factory reuses the contract and adds no parser or extra
-`FACTORY-REPORT` fields.
+`FACTORY-REPORT` fields. Worker turns follow `delegate` turn and session
+hygiene: act in the same turn you announce, reconcile a reported test count
+only with the same command, file set and commit, and close finished sessions
+per `delegate` step 8 when no fix cycle or correction may continue.
 
 **Publication.** Publish each issue through `issue-pipeline`'s publish step as
 it stands ([publication](../issue-pipeline/references/publishing.md)); factory

@@ -10,8 +10,9 @@ One issue, one PR. You (the conductor) intake the issue, prepare its
 worktree, dispatch the repo's phases to workers, record state, and publish.
 You write no code; workers never commit, push or open a PR. Reuse
 [`delegate`](../delegate/SKILL.md) for workers, packets, dispatch, waiting,
-report collection and run records; this skill adds the issue-to-PR flow and
-its checks, escalation, validation, publication and task state.
+report collection, run records and turn and session hygiene; this skill adds
+the issue-to-PR flow and its checks, escalation, validation, publication and
+task state.
 
 ## Where you run
 
@@ -319,11 +320,20 @@ recorded task `base` stays the starting base.
    Pass `--session`, `--agent`, `--phase` and `--title` when the dispatch is
    not yet recorded; otherwise the run block's session finds it. A malformed
    or inconsistent report is refused with exit 2 and appends nothing. The
-   latest run record for a session replaces the earlier one. For a session
-   that ends with no report file, record the conductor-built block with
-   `run --verdict BLOCKED` per [state](references/state.md#run). Rules the
-   scripts enforce and their flags are in
-   [state](references/state.md#record-turn).
+   latest run record for a session replaces the earlier one. The block's
+   `closed` field notes the session's cleanup per `delegate`
+   [step 8](../delegate/SKILL.md#8-report-and-clean-up): `no (<reason>)`
+   while a fix cycle, correction or continuation may still go to that
+   session or closing is pending, or `yes (<reason>)` after
+   `sys_session_close` closes it when no further turn is expected. Record
+   that outcome with `task_state.py close --session <conversation_id>
+   --closed "yes (<reason>)"` (or `no (<reason>)`) per
+   [state](references/state.md#close); it updates the latest run record's
+   `closed` field without re-recording the run, preserving its turn order,
+   verdict and `cause`. For a session that ends with no report file, record
+   the conductor-built block with `run --verdict BLOCKED` per
+   [state](references/state.md#run). Rules the scripts enforce and their
+   flags are in [state](references/state.md#record-turn).
 5. If the report file is missing, malformed or incomplete, follow `delegate`
    [step 6](../delegate/SKILL.md#6-collect-the-report) (one continuation on
    the same child, only after
@@ -664,10 +674,12 @@ could not be split), the task worktree path, and the task state path. Run
 reached a PR and report any missing Evaluability fields.
 
 When the task is finished (published, or stopped and the user does not want
-it resumed), remove the procedure worktree once no worker session is
-running: `git -C <checkout> worktree remove .worktrees/<task>-base`. A
-refusal means something wrote to it: keep it and report its
-`git status --short`. Leave the task worktree in place.
+it resumed), close each finished worker session per `delegate`
+[step 8](../delegate/SKILL.md#8-report-and-clean-up) when no further turn is
+expected, and remove the procedure worktree once no worker session is
+running or may continue: `git -C <checkout> worktree remove
+.worktrees/<task>-base`. A refusal means something wrote to it: keep it and
+report its `git status --short`. Leave the task worktree in place.
 
 ## Where this stops and asks
 
