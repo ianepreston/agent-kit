@@ -40,14 +40,32 @@ asks for, normally `## Answer`, `## Inference`,
 - `## Answer`: each factual claim with a short verbatim excerpt and a
   locator: `path:line` at the commit SHA read, a command and its output, or
   a URL. Quote rather than paraphrase where accuracy matters. Keep excerpts
-  short so the conductor's context does not grow.
+  short so the conductor's context does not grow. For a host runtime claim,
+  record the host, the exact command, the UTC time it ran, the query window
+  and the deployed revision when available, and say when that revision
+  differs from the researched SHA (or the commit SHA the packet names). Read
+  declared configuration from the repo or its evaluator, not from the host.
+  Keep the excerpt to the smallest useful lines: host output reaches the
+  scout's model provider and must be checked before it enters a public issue.
 - `## Inference`: each inference labelled as inference, with what it is
   inferred from; never present as a quoted fact.
 - `## Empty or unreadable sources`: each source checked as empty, missing or
-  unreadable, naming the path, command or URL and what it returned. Never
-  fill a gap.
+  unreadable, naming the path, command, host or URL and what it returned.
+  Include each unreachable or unreadable host and the deferred query (what
+  was asked, or which command could not run and why), continuing with repo
+  evidence. Never fill a gap.
 - `## Limits`: where the scout stopped short. The scout does exactly the
   question in the packet and stops; it does not widen it.
+
+Host evidence appears only for a host the packet grants under the repo
+manifest's optional `inspect` section: the host is listed in `inspect.hosts`,
+allowed by the repo's authorization rules, named in the packet, and the
+conductor's bounded non-interactive access check passed. Without that grant,
+including a missing `inspect` section or an unlisted host, no host command is
+dispatched and the report has no host evidence. The read-only host boundary
+(no `sudo`, writes, restarts, activation, forwarding or secret reads; a
+timeout and bounded output on every query) and the privacy rule are enforced
+by the scout prompt, not by policy.
 
 The FACTORY-REPORT block below still ends the file.
 

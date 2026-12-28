@@ -80,12 +80,16 @@ worker its path:
    skill whose name is the phase's conventional one (`review-change`,
    `validate-change`) under `skills/`, `.agents/skills/` or
    `.claude/skills/`. Say in the record that no manifest was used.
-3. None: ask the user. A scout needs no procedure.
+3. None: ask the user. A scout needs no phase procedure; when the task may
+   inspect a host, the manifest's optional `inspect` section names the repo's
+   host-inspection procedure instead ([manifest](references/manifest.md)).
 
 A specifier and the critic of its draft follow `phases.scope` instead, as the
 [`scope`](../scope/SKILL.md) skill resolves it.
 
-Record the procedure path and the repo commit it was read at.
+Record the procedure path and the repo commit it was read at. For host
+inspection, read the manifest's `inspect` section at that commit and record
+the `inspect.procedure` path too.
 
 ## 3. Prepare where it runs
 
@@ -156,7 +160,35 @@ from exactly what the worker saw.
   and what it is based on, `## Empty or unreadable sources` name each source
   checked as empty, missing or unreadable and what was checked, and
   `## Limits` say where the scout stopped short
-  ([explore report](references/report.md#explore-report)).
+  ([explore report](references/report.md#explore-report)). When host
+  inspection is granted, name each granted host and the `inspect.procedure`
+  path in the packet, require the host evidence under that contract (host,
+  exact command, UTC time, query window, deployed revision when available and
+  whether it differs from the researched SHA), say that only the named hosts
+  may be queried, that declared configuration comes from the repo or its
+  evaluator while the host supplies runtime state only, and that an
+  unreachable host is reported as unreadable with its query deferred. When no
+  host is granted, say so; the scout dispatches no host command.
+- **Host inspection grant (explore only)**: read the repo's optional
+  `inspect` section at the commit the worker reads. A host is granted only
+  when it is in `inspect.hosts`, the repo's authorization rules allow
+  inspecting it, and the packet names it; a missing section or an unlisted
+  host grants nothing, and no host command is dispatched for it. Start with
+  development hosts; grant production only when the host itself enforces
+  read-only access, for example a restricted account with a fixed command
+  broker. Before dispatch, run `inspect.procedure`'s bounded, non-interactive
+  access check for each host to be granted, with a timeout, bounded output and
+  no prompt or new interactive connection. If access needs a PIN, touch or a
+  new connection, ask the operator; never send the scout to start interactive
+  authentication. If the operator cannot provide usable access, do not grant
+  that host: dispatch the explore for repo evidence with the host query
+  deferred, or return the deferred query when nothing else can run, and
+  require the report to list it. The read-only rules (no `sudo`, writes,
+  restarts, activation, forwarding or secret reads; a timeout and bounded
+  output on every query) are enforced by the scout prompt, not by policy:
+  `read_only_os` and `blast_radius` do not make remote commands read-only.
+  Host output reaches the scout's model provider; require the smallest useful
+  excerpts and that they be checked before a public issue.
 - **Spec and spec review**: what the `scope` skill lists for
   [the specifier](../scope/SKILL.md#4-draft) and
   [the critic](../scope/SKILL.md#5-review). They replace the **Review** list
