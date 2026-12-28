@@ -90,7 +90,7 @@ if anchor:
 phases = manifest.get("phases")
 if not isinstance(phases, dict) or not phases:
     fail("phases must be a non-empty mapping")
-for phase in ("implement", "review", "validate", "publish"):
+for phase in ("implement", "review", "validate", "publish", "scope"):
     if phase not in phases:
         fail(f"phases is missing {phase!r}")
 for phase, path in phases.items():

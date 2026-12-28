@@ -10,7 +10,8 @@ on top of older code without touching agent-kit.
 `issue-pipeline` also
 needs `grants`, `check`, `dev_environment`, `validation_host` and
 `phases.publish`; it reads the optional `risk` section through
-`scripts/risk_route.py`. `factory` also reads `readiness`, `repo`,
+`scripts/risk_route.py`. `scope` reads `agents_md` and `phases.scope`.
+`factory` also reads `readiness`, `repo`,
 `publish.account`, `labels.operator_required`, `preflight` and
 `claims.build`; `issue-pipeline` run on its own does not apply those six. A version 1
 manifest (only `version: 1`, `agents_md`, `phases`) still works with
@@ -32,6 +33,7 @@ phases:                          # phase -> procedure, relative to the repo root
   review: skills/review/SKILL.md
   validate: skills/validate/SKILL.md
   publish: skills/publish/SKILL.md
+  scope: skills/write-issue/SKILL.md # optional: issue writing
 check:                           # the repo's check command
   command: cargo test
   timeout: 1800                  # seconds, run as `timeout <timeout> <command>`
@@ -79,15 +81,20 @@ risk:                            # optional: review-routing rules
   text delegates authority to, to decide whether the user's request covers
   the `validate` phase's deployment/validation actions and publication.
 - `phases`: keys are agent-kit's phase names: `implement`, `review`,
-  `validate`, `publish`. Values are file paths relative to the repo root,
-  usually a `SKILL.md`, so a worker reads one file and follows its links. A
-  missing phase means the repo has no procedure for it; the conductor asks
-  rather than guessing. `publish` is the repo's commit-message, PR-body and
-  privacy procedure. Point it at a procedure that covers only those: the
-  conductor follows `issue-pipeline`'s publication rules (push only over an
-  operator-opened ControlMaster with no transport fallback, verify by tree
-  rather than SHA, leave the worktree in place), and they win over any
-  conflicting step in the procedure.
+  `validate`, `publish` and the optional `scope`. Values are file paths
+  relative to the repo root, usually a `SKILL.md`, so a worker reads one file
+  and follows its links. A missing phase means the repo has no procedure for
+  it; the conductor asks rather than guessing. `publish` is the repo's
+  commit-message, PR-body and privacy procedure. Point it at a procedure that
+  covers only those: the conductor follows `issue-pipeline`'s publication
+  rules (push only over an operator-opened ControlMaster with no transport
+  fallback, verify by tree rather than SHA, leave the worktree in place), and
+  they win over any conflicting step in the procedure. `scope` is the repo's
+  issue-writing procedure: the layout, wording and templates of an issue,
+  naming any template file by its path. Only the [`scope`
+  skill](../../scope/SKILL.md) reads it, at the researched SHA, and that
+  skill's publication rules (exact text approved by the user, published by
+  sha256) win over the procedure.
 - `check`: the repo's check command and its timeout in seconds. The command
   runs in the task worktree as `timeout <timeout> <command>`, prefixed by
   `dev_environment.command_prefix` when `dev_environment.apply_to_check` is

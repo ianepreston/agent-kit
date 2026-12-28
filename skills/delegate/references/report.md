@@ -14,9 +14,9 @@ step creates it, and for a standalone delegate task the conductor runs
 The report file holds the report body followed by the `FACTORY-REPORT` block
 as its last lines. Write that one file with a shell quoted heredoc
 (`cat > <path> <<'EOF'`) and make no other write beyond what the role's rules
-allow: it is the only write a critic or scout makes, and the only write a
-builder or validator makes outside its worktree. On critic and scout the
-`read_only_os` guardrail denies file-writing tools but does not cover shell
+allow: it is the only write a critic, scout or specifier makes, and the only
+write a builder or validator makes outside its worktree. On critic, scout and
+specifier the `read_only_os` guardrail denies file-writing tools but does not cover shell
 redirection, so the one-path write limit is enforced by the worker's prompt,
 not by the policy.
 
@@ -50,6 +50,21 @@ asks for, normally `## Answer`, `## Inference`,
   question in the packet and stops; it does not widen it.
 
 The FACTORY-REPORT block below still ends the file.
+
+## Spec report
+
+A specifier's report has `## Evidence` (each factual claim in the spec with
+its locator), `## Notes` (assumptions, and the open questions or proposed
+split when `BLOCKED`) and, for `DONE`, the issue between one `BEGIN-SPEC` line
+and one `END-SPEC` line: `# <title>`, a blank line and the body.
+`scripts/spec_draft.py extract` copies exactly that text to
+`draft-<sha256 prefix>.md` beside the report and prints its sha256, which
+identifies the text for review, approval and publication
+([scope](../../scope/SKILL.md#4-draft)). It refuses a report whose role is not
+`spec`, whose verdict is not `DONE` or that lacks the markers.
+
+A critic's report on a draft is a `review` report whose body starts with
+`draft: <path> sha256 <sha256>`.
 
 ## Short final message
 
@@ -97,7 +112,7 @@ can parse it without the conductor.
 
 ```text
 FACTORY-REPORT
-role: implement|review|validate|explore
+role: implement|review|validate|explore|spec
 head: <sha or none>
 pr: <url or none>
 checks: <command> => exit <n> [ (expected <m>) ]
@@ -114,12 +129,13 @@ END-FACTORY-REPORT
   run; a single `checks: none` when none ran.
 - `head`: a bare commit SHA or exactly `none`, nothing after it. The commit
   the work ends on; a reviewer gives the head SHA its packet names, never
-  `none`. An implementer handing off uncommitted edits, or a scout, gives
-  `none`. `task_state.py run --from-report` compares a named `head` with the
-  run record's `repo:` head and does not compare `none`.
+  `none`. For a spec and its review that is the researched SHA. An implementer
+  handing off uncommitted edits, or a scout, gives `none`. `task_state.py run
+  --from-report` compares a named `head` with the run record's `repo:` head
+  and does not compare `none`.
 - `pr`: `none` until a PR exists.
 - `verdict`: for `review`, `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`; for
-  `implement`, `validate` or `explore`, `DONE` or `BLOCKED`. Use `BLOCKED`
+  `implement`, `validate`, `explore` or `spec`, `DONE` or `BLOCKED`. Use `BLOCKED`
   when the task did not run or did not finish; put the reason in the report
   body above the block. A blocker is not a finding about the change.
 - `still-running`: anything the worker started that has not exited, and

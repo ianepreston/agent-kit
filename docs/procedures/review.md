@@ -20,8 +20,8 @@ Work through each item and record findings or "clear":
 
 1. **Acceptance and scope** — the change meets the frozen criteria without
    unrelated churn or loosened behaviour.
-2. **Consistency across the kit** — changes to `delegate` or `issue-pipeline`
-   agree across their `SKILL.md`, `references/*.md`, the conductor prompt and
+2. **Consistency across the kit** — changes to `delegate`, `issue-pipeline`
+   or `scope` agree across their `SKILL.md`, `references/*.md`, the conductor prompt and
    the worker prompts they describe; links and anchors resolve; no rule is
    restated in a conflicting way. Skill frontmatter stays strict YAML with
    `name` matching the directory, and `agents/conductor/skills/<name>`

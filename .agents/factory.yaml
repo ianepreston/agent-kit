@@ -8,6 +8,7 @@ phases:
   review: docs/procedures/review.md
   validate: docs/procedures/validate.md
   publish: docs/procedures/publish.md
+  scope: docs/procedures/scope.md
 check:
   command: scripts/check
   timeout: 600
