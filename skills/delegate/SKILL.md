@@ -17,6 +17,20 @@ Your workspace must be the checkout of the repo the task is about. If the
 task is about another repo, stop and ask the user to start the conductor
 in that repo's checkout.
 
+## Turn and session hygiene
+
+- **Act in the same turn you announce.** If a sentence describes a next
+  action, make the tool calls that perform it in the same turn. End a turn
+  only after dispatching, or when the only remaining thing is to wait on
+  workers already running.
+- **Test-count ground truth.** Reconcile a worker's reported test count only
+  with the same command, the same file set and the same commit (for pytest,
+  `--collect-only -q`). Never call a result fabricated without re-collecting.
+- **Session hygiene.** Once a worker's report is collected, its run record
+  written and no further turn is expected, close the session with
+  `sys_session_close` per step 8. Never close a session a fix cycle or
+  correction may continue. A failed close is noted, not a task failure.
+
 ## 1. Choose the worker
 
 | task | role | purpose | default agent |
@@ -421,10 +435,26 @@ variant suffix (or no suffix for `default`), while the session may report the
 same base model without the suffix; a resolved model that is the intended
 model's base, with a suffix matching the intended effort when a suffix is
 present, is the same model and not a mismatch. An absent resolved effort and
-`default` are the same. Write the run record to your session journal
-(`sys_journal_write_note`) as well.
+`default` are the same. Its `closed` field records step 8's session outcome:
+`no (<reason>)` while a fix cycle or correction may continue or closing is
+pending, or `yes (<reason>)` once the session is closed. Write the run record
+to your session journal (`sys_journal_write_note`) as well.
 
 ## 8. Report and clean up
+
+First handle session hygiene. Once the worker's report is collected, its run
+record is written and no further turn is expected, close its session with
+`sys_session_close(session_id=<conversation_id>)` and record `closed: yes
+(<reason>)` in the run record. Never close a session a fix cycle or
+correction may continue: leave it open and record `closed: no (<reason>)`
+(for example `no (fix cycle may continue)`). A failed close is noted and is
+not a task failure: record `closed: no (close failed: <error line>)` with the
+error as one line per [error lines](references/report.md#error-lines). Under
+`issue-pipeline`, record the close outcome with `task_state.py close` per
+[state](../issue-pipeline/references/state.md#close) rather than re-recording
+the run record; that updates `closed` without changing turn order, verdict or
+`cause`. Elsewhere update the run record's `closed` field in your session
+journal note and in the `AGENT-KIT-RUN` block you give the user.
 
 Give the user the worker's report: its short final message, the report file
 path, the `FACTORY-REPORT` block verbatim from the report file, and, when the

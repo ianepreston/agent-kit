@@ -151,7 +151,9 @@ Design and order of work: ianepreston/nixos#1491.
   operator-run validation events with role `operator`, command, exit status,
   head SHA and optional note, base syncs (`base-sync` events with fetched
   base, previous/head commits, tree and whether updated), every dispatched
-  worker session and its run record and verdict with its optional `cause`
+  worker session and its run record (including the
+  `closed: yes|no (<reason>)` session-close outcome) and verdict with its
+  optional `cause`
   (`boot-failure` for a worker that could not boot, `quota-exhausted` for an
   implementer turn that failed on the Claude usage window; from a report
   file with `run --from-report` or `record-turn`, optionally importing its
@@ -160,8 +162,10 @@ Design and order of work: ianepreston/nixos#1491.
   share of the conductor session usage (the session snapshot minus its
   latest earlier snapshot in the repo's task logs) with the conductor share
   split from the worker run records where possible, final head/tree,
-  publication and tree match) in an append-only log under
-  `state/tasks/<owner>/<repo>/<task>/`, with `show` and `missing`
+  publication and tree match; close outcomes are recorded as `close` events
+  by the `close` subcommand without replacing the run record) in an
+  append-only log under `state/tasks/<owner>/<repo>/<task>/`, with `show`,
+  `close` and `missing`
   subcommands (`missing` also checks that every session has its run record,
   the last review approved the final change, each escalation's trigger is on
   record, a base sync precedes the final review and review/check/validation

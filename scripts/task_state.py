@@ -8,8 +8,8 @@ State lives outside the target repo and its worktree, under
   issue.md       frozen issue text and design-changing comments
 
 Commands: intake, init, base, freeze-issue, inputs, procedure, procedures,
-risk, check, operator-validation, dispatch, record-turn, run, escalation,
-hooks, usage, head, publish, show, missing. See
+risk, check, operator-validation, dispatch, record-turn, run, close,
+escalation, hooks, usage, head, publish, show, missing. See
 skills/issue-pipeline/references/state.md.
 """
 
@@ -32,6 +32,7 @@ TASK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 RESOLVED_RE = re.compile(r"^\S+ \S+ effort \S+$")
+CLOSED_RE = re.compile(r"^(yes|no) \((.+)\)$")
 FENCE_RE = re.compile(r"`{3,}|~{3,}")
 
 RUN_KEYS = (
@@ -49,6 +50,7 @@ RUN_KEYS = (
     "corrections",
     "base-checkout",
     "escalations",
+    "closed",
 )
 PHASES = ("implement", "review", "validate", "publish")
 RUN_PHASES = ("implement", "review", "validate")
@@ -263,6 +265,12 @@ def replay(events, repo, task):
                     break
             else:
                 summary["runs"].append(fields)
+        elif kind == "close":
+            session = event.get("session")
+            for run in summary["runs"]:
+                if session and session_id(run.get("session")) == session:
+                    run["closed"] = event.get("closed")
+                    break
         elif kind == "inputs":
             summary["inputs"] = {"file": event["file"], "sha256": event["sha256"]}
         elif kind == "escalation":
@@ -390,6 +398,20 @@ def summarize(args):
     return directory, summary
 
 
+def valid_closed(value):
+    """Whether a run record's `closed` value is `yes|no (<reason>)`."""
+    if not isinstance(value, str):
+        return False
+    match = CLOSED_RE.fullmatch(value)
+    return bool(match and match.group(2).strip())
+
+
+def validate_closed(value, label="run record `closed`"):
+    if not valid_closed(value):
+        raise StateError(f"{label} must be `yes (<reason>)` or `no (<reason>)`")
+    return value
+
+
 def validate_run_fields(fields):
     missing = [key for key in RUN_KEYS if not fields.get(key)]
     if missing:
@@ -398,6 +420,7 @@ def validate_run_fields(fields):
         raise StateError(
             "run record `resolved` must be `<harness> <model> effort <effort>`"
         )
+    validate_closed(fields["closed"])
     for key, value in fields.items():
         if key not in RUN_KEYS:
             raise StateError(f"unknown run record field {key!r}")
@@ -1091,6 +1114,10 @@ def missing_fields(directory, summary):
                 missing.append(f"run {index} field {key}")
         if not run.get("resolved") or not RESOLVED_RE.fullmatch(run["resolved"]):
             missing.append(f"run {index} resolved harness, model and effort")
+        if not valid_closed(run.get("closed")):
+            missing.append(
+                f"run {index} closed must be `yes (<reason>)` or `no (<reason>)`"
+            )
         if run.get("phase") not in RUN_PHASES:
             missing.append(f"run {index} phase (implement, review or validate)")
         elif run.get("verdict") not in VERDICTS[run["phase"]]:
@@ -1982,6 +2009,30 @@ def cmd_run(args):
     return 0
 
 
+def cmd_close(args):
+    directory = task_dir(args.root, args.repo, args.task)
+    events = read_events(directory)
+    session = args.session
+    if not SESSION_RE.fullmatch(session or ""):
+        raise StateError(f"--session must be one word, got {session!r}")
+    if dispatch_for_session(events, session) is None:
+        raise StateError(
+            f"session {session} has no dispatch record; "
+            "--session must name a dispatched session"
+        )
+    summary = replay(events, args.repo, args.task)
+    if not any(
+        session_id(run.get("session")) == session for run in summary["runs"]
+    ):
+        raise StateError(f"session {session} has no run record to close")
+    closed = validate_closed(args.closed.strip(), "--closed")
+    append_event(
+        directory,
+        {"event": "close", "session": session, "closed": closed},
+    )
+    return 0
+
+
 def cmd_escalation(args):
     directory = task_dir(args.root, args.repo, args.task)
     read_events(directory)
@@ -2368,6 +2419,17 @@ def build_parser():
         help="cause of a BLOCKED verdict (boot-failure or quota-exhausted)",
     )
     p.set_defaults(handler=cmd_run)
+
+    p = task_parser(
+        sub, "close", "record a worker session's close outcome for its run record"
+    )
+    p.add_argument("--session", required=True, help="the conversation id")
+    p.add_argument(
+        "--closed",
+        required=True,
+        help="`yes (<reason>)` or `no (<reason>)`",
+    )
+    p.set_defaults(handler=cmd_close)
 
     p = task_parser(sub, "escalation", "record an escalation and its trigger")
     p.add_argument("--from", dest="from_", required=True)

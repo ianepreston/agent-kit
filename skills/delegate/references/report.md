@@ -169,14 +169,15 @@ line each, so it can be parsed like the FACTORY-REPORT. A table or prose
 summary may come before it, never instead of it. The worker writes only its
 report body and FACTORY-REPORT; the conductor builds this record from the
 worker's FACTORY-REPORT, the session (`sys_session_get_info` with usage,
-`sys_agent_get`), the packet, and the conductor's base-checkout check, not
-from `tiers.env`; the parenthesized notes below say where, and are not part of
-the line. In `issue-pipeline`, `task_state.py run --from-report <path>` takes
-the verdict from the report file and, when the report's `head` names a SHA,
-requires it to equal this record's `repo:` head. A report `head: none` is not
-compared: for an implementer with uncommitted edits the record's `repo:` head
-is the conductor's snapshot SHA (`pipeline.py snapshot`). A review report always names its SHA, so it
-is always compared.
+`sys_agent_get`), the packet, the conductor's base-checkout check and the
+session's close outcome, not from `tiers.env`; the parenthesized notes below
+say where, and are not part of the line. In `issue-pipeline`, `task_state.py
+run --from-report <path>` takes the verdict from the report file and, when
+the report's `head` names a SHA, requires it to equal this record's `repo:`
+head. A report `head: none` is not compared: for an implementer with
+uncommitted edits the record's `repo:` head is the conductor's snapshot SHA
+(`pipeline.py snapshot`). A review report always names its SHA, so it is
+always compared.
 
 ```text
 AGENT-KIT-RUN
@@ -194,6 +195,7 @@ refs: fetched | not-refreshed (<reason>) | none; head verified via <method>
 corrections: none | <n>: <one-line cause>; ...
 base-checkout: unchanged | changed (<paths>)   (conductor's check: HEAD, status, hooks)
 escalations: none | <from> -> <to>: <trigger>; ...
+closed: yes (<reason>) | no (<reason>)   (step 8 session close outcome)
 END-AGENT-KIT-RUN
 ```
 
@@ -226,6 +228,15 @@ END-AGENT-KIT-RUN
   otherwise `changed (<paths>)`, listing the changed paths (for hooks, the
   changed hook paths under the shared hooks directory), or `HEAD` if HEAD
   moved, comma-separated.
+- `closed`: `yes (<reason>)` when the conductor closed the finished worker
+  session with `sys_session_close` after its report was collected and its
+  run record written; `no (<reason>)` when it left the session open (a fix
+  cycle or correction may continue or closing is pending) or the close failed
+  (`no (close failed: <error line>)`, noted, not a task failure). The reason
+  is non-empty; `task_state.py` refuses any other value. In `issue-pipeline`,
+  `task_state.py close` updates this field on the session's latest run record
+  without replacing the run record, so turn order, verdict and `cause` are
+  preserved.
 
 ## Base-checkout check
 

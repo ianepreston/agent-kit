@@ -59,6 +59,20 @@ the result with a record of what ran it. You write no code yourself.
   task state; it handles its request and drafts by running
   `python3 "${AK_KIT}/scripts/spec_draft.py"`.
 
+## Turn and session hygiene
+
+- **Act in the same turn you announce.** If a sentence describes a next
+  action, make the tool calls that perform it in the same turn. End a turn
+  only after dispatching, or when the only remaining thing is to wait on
+  workers already running.
+- **Test-count ground truth.** Reconcile a worker's reported test count only
+  with the same command, the same file set and the same commit (for pytest,
+  `--collect-only -q`). Never call a result fabricated without re-collecting.
+- **Session hygiene.** Once a worker's report is collected, its run record
+  written and no further turn is expected, close the session with
+  `sys_session_close`. Never close a session a fix cycle or correction may
+  continue. A failed close is noted, not a task failure.
+
 ## Workers
 
 Launch a worker by the id below, never by name, as a child session
