@@ -18,7 +18,13 @@ commits, pushes or PRs.
    `nix flake check` under the same timeout and record its exit status.
 3. Run `./install --dry-run` (tier preflight) from the worktree in the
    foreground and record its exit status. It checks every tier in use and
-   writes nothing in the kit checkout.
+   writes nothing in the kit checkout. Its opencode model check uses
+   `opencode models --standalone`, a private server instead of the managed
+   opencode background service. When plain `opencode models` fails because
+   the managed opencode service port is occupied (for example by the
+   Omnigent host-spawned `opencode serve --service` process), the
+   model-resolution check can be run with `opencode models --standalone`
+   directly; record its exit status with the dry-run's environmental result.
 
 ## Not part of validation
 
