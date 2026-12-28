@@ -85,7 +85,22 @@ Design and order of work: ianepreston/nixos#1491.
 - `install`: preflights every tier the selected agents use, then installs.
   It renders `${AK_KIT}` (this checkout's absolute path) into the
   conductor's prompt so the conductor can run `scripts/task_state.py` from
-  any target repo.
+  any target repo. `--remove --suffix NAME` and `--list-suffixes` hand off
+  to `scripts/uninstall.py` without preflighting or installing.
+- `scripts/uninstall.py`: removes a suffix's candidate agents, or lists
+  installed suffixes and undeclared leftovers. `--remove --suffix NAME`
+  matches only exact `<agent>-NAME` names for agents declared in `tiers.env`
+  (an overlap such as `critic` + `strong-x` and `critic-strong` + `x` names
+  the same agent), never removes a live unsuffixed agent, reports agents of
+  the suffix whose role was removed from `tiers.env` without removing them,
+  and reports a suffix with no installed agents. `--dry-run` prints names
+  and ids and changes nothing. Without `--yes` it runs `omnigent agent
+  remove <name>` with its confirmation prompt intact; `--yes` passes
+  `--yes` to skip it. `--list-suffixes` prints each installed suffix with
+  its agents and ids, marks a name that also reads as a shorter agent with a
+  longer suffix as an alternate reading rather than a separate install, and
+  lists installed agents not declared in `tiers.env`.
+  `scripts/uninstall_test.py` tests it with the Omnigent CLI stubbed.
 - `scripts/risk_route.py`: deterministic review-risk router. Reads the
   optional `risk:` section of the target repo's `.agents/factory.yaml` at the
   base commit, diffs base against snapshot, and prints JSON with `level`
@@ -245,12 +260,34 @@ tasks only when someone runs `./install` (see `AGENTS.md`).
 ./install --suffix cand-$(git rev-parse --short HEAD)
 ./install --tier critic=review-alt critic
 ./install --dry-run
+./install --list-suffixes
+./install --remove --suffix cand-$(git rev-parse --short HEAD) --dry-run
+./install --remove --suffix cand-$(git rev-parse --short HEAD)
+./install --remove --suffix cand-$(git rev-parse --short HEAD) --yes
 ```
 
 The first form installs or replaces every agent. The second installs
 `<agent>-cand-<sha>` beside each live one, and that candidate conductor
 dispatches to the candidate workers. The third overrides one agent's tier
 for one run. `--dry-run` runs only the preflight.
+
+`--list-suffixes` lists each installed suffix with the agents and ids under
+it, marks an overlapping name's shorter-agent/longer-suffix reading as an
+alternate reading instead of a separate installed suffix, and reports any
+installed agents not declared in `tiers.env`, so abandoned candidates can be
+found. `--remove --suffix NAME` removes the candidate
+agents of that suffix. It requires a non-empty suffix and matches only the
+exact `<agent>-NAME` names of agents declared in `tiers.env`, never
+substrings and never a live unsuffixed agent; because agent names overlap,
+`critic` with suffix `strong-x` and `critic-strong` with suffix `x` name the
+same installed agent. Installed names that end with the suffix but whose
+agent is no longer declared in `tiers.env` are reported, not removed. A
+suffix with no installed agents is reported and removes nothing.
+`--dry-run` prints the names and ids that would be removed and changes
+nothing. Otherwise each agent is removed with `omnigent agent remove
+<name>`, keeping its confirmation prompt (sessions on a removed agent must
+be forked to continue); `--yes` passes `--yes` to skip the prompt. The
+standalone helper is `scripts/uninstall.py --suffix NAME` or `--list-suffixes`.
 
 The optional `conduct-fallback` conductor tier in `tiers.env` is not used by
 any agent by default. It is the fallback conductor tier for when the default

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Install agent-kit agents on the configured Omnigent server.
+# Install or remove agent-kit agents on the configured Omnigent server.
 #
 #   ./install [--suffix NAME] [--tier AGENT=TIER]... [--tiers FILE] [--dry-run] [AGENT...]
+#   ./install --remove --suffix NAME [--dry-run] [--yes] [--tiers FILE]
+#   ./install --list-suffixes [--tiers FILE]
 #
 # An agent is a role directory run on a tier (AGENT_<name>=<role>:<tier> in
 # tiers.env). With no AGENT, installs every agent tiers.env declares. Every
@@ -16,7 +18,12 @@
 #   A conductor installed with a suffix dispatches to that suffix's workers.
 # --tier AGENT=TIER overrides one agent's tier for this run.
 # --dry-run runs the preflight and prints what it would install, writing
-#   nothing.
+#   nothing; with --remove, prints the names and ids that would be removed.
+# --remove removes the agents installed with --suffix NAME via
+#   scripts/uninstall.py. It matches exact <agent>-NAME names for agents
+#   declared in tiers.env, reports undeclared leftovers and never removes a
+#   live agent. It keeps omnigent agent remove's confirmation unless --yes.
+# --list-suffixes lists installed suffixes and undeclared installed agents.
 #
 # Each install is recorded in the agent's description on the server and
 # appended to state/installs.jsonl.
@@ -26,21 +33,34 @@ set -euo pipefail
 kit=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tiers_file="$kit/tiers.env"
 suffix=""
+suffix_set=0
 dry_run=0
+remove=0
+list_suffixes=0
+assume_yes=0
 declare -A tier_override=()
 agents=()
 
 die() { echo "install: $*" >&2; exit 1; }
 
+omnigent_python() {
+  local bin
+  bin=$(readlink -f "$(command -v omnigent)") || return 1
+  head -1 "$bin" | sed -n 's/^#!//p'
+}
+
 while (($#)); do
   case "$1" in
-    --suffix) suffix=${2:?--suffix needs a value}; shift 2 ;;
+    --suffix) suffix=${2:?--suffix needs a value}; suffix_set=1; shift 2 ;;
     --tier)
       [[ ${2:-} == *=* ]] || die "--tier needs AGENT=TIER"
       tier_override[${2%%=*}]=${2#*=}; shift 2 ;;
     --tiers) tiers_file=${2:?--tiers needs a file}; shift 2 ;;
     --dry-run) dry_run=1; shift ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --remove) remove=1; shift ;;
+    --list-suffixes) list_suffixes=1; shift ;;
+    --yes|-y) assume_yes=1; shift ;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) agents+=("$1"); shift ;;
   esac
@@ -48,6 +68,25 @@ done
 
 [[ -z $suffix || $suffix =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad --suffix '$suffix'"
 [[ -f $tiers_file ]] || die "no tiers file $tiers_file"
+
+if ((remove || list_suffixes)); then
+  ((remove && list_suffixes)) && die "--remove and --list-suffixes cannot be combined"
+  ((list_suffixes && suffix_set)) && die "--list-suffixes does not take --suffix"
+  ((list_suffixes && ${#agents[@]})) && die "--list-suffixes does not take AGENT arguments"
+  ((remove && ${#agents[@]})) && die "--remove does not take AGENT arguments"
+  ((${#tier_override[@]})) && die "--remove and --list-suffixes do not take --tier"
+  ((assume_yes && !remove)) && die "--yes is only for --remove"
+  uninstall_py=$(omnigent_python) || die "cannot find the omnigent CLI's python"
+  [[ -x $uninstall_py ]] || die "omnigent CLI's python '$uninstall_py' is not executable"
+  args=()
+  ((remove)) && args+=(--remove)
+  ((list_suffixes)) && args+=(--list-suffixes)
+  ((suffix_set)) && args+=(--suffix "$suffix")
+  ((dry_run)) && args+=(--dry-run)
+  ((assume_yes)) && args+=(--yes)
+  [[ $tiers_file != "$kit/tiers.env" ]] && args+=(--tiers "$tiers_file")
+  exec "$uninstall_py" "$kit/scripts/uninstall.py" "${args[@]}"
+fi
 
 # Read the tier file in a clean subshell so it can't clobber our variables.
 declare -A tiers=()
@@ -97,12 +136,6 @@ for agent in "${agents[@]}"; do is_conductor "$agent" || ordered+=("$agent"); do
 for agent in "${agents[@]}"; do is_conductor "$agent" && ordered+=("$agent"); done
 
 # ── Preflight ────────────────────────────────────────────────────────────────
-
-omnigent_python() {
-  local bin
-  bin=$(readlink -f "$(command -v omnigent)") || return 1
-  head -1 "$bin" | sed -n 's/^#!//p'
-}
 
 py=$(omnigent_python) || die "cannot find the omnigent CLI's python"
 [[ -x $py ]] || die "omnigent CLI's python '$py' is not executable"
