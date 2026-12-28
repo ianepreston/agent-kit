@@ -165,6 +165,13 @@ END-AGENT-KIT-RUN
 
 - `session`: `worktree` is the packet's worktree the worker worked in; the
   session itself runs in the conductor's workspace.
+- `intended`: the roster row. For `opencode-native`, its model carries the
+  applied `#<effort>` variant suffix (or no suffix for `default`).
+  `resolved` comes from the session info, with `default` written when
+  `reasoning_effort` is absent. A resolved model that equals the intended
+  model's base (with no suffix, or a suffix matching the intended effort) is
+  the same model, not a mismatch; an absent resolved effort and `default`
+  are the same.
 - `usage`: one entry per model, separated by `; `. Write a dollar figure
   only when the session reports a nonzero cost: `<model>=$<cost>`. If the
   cost is 0 or missing and the model has tokens above 0, write

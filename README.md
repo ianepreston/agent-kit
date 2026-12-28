@@ -43,7 +43,12 @@ Design and order of work: ianepreston/nixos#1491.
     `sys_session_create`/`send`, so workers have no tool to delegate with.
 - `tiers.env`: the only place a model id appears. A tier is
   `<TIER>_HARNESS`, `<TIER>_MODEL`, `<TIER>_EFFORT`, `<TIER>_VENDOR`. An
-  agent is a role on a tier: `AGENT_<name>=<role>:<tier>`. The default
+  agent is a role on a tier: `AGENT_<name>=<role>:<tier>`. For `claude-sdk`,
+  `<TIER>_EFFORT` is rendered to `executor.reasoning_effort` and applied by
+  the Claude Agent SDK. For `opencode-native`, OpenCode ignores
+  `reasoning_effort`, so `install` appends the effort to the model as
+  OpenCode's `#<variant>` suffix; `default` sends the plain model and is
+  reported as `default` instead of an applied effort. The default
   `review` tier runs Claude Sonnet for `critic`; `review-strong` runs Claude
   Opus for `critic-strong` on high-risk routes. `builder-strong` is the
   builder role on a Claude tier, escalated to for a second fix cycle and the
@@ -83,10 +88,17 @@ Design and order of work: ianepreston/nixos#1491.
   (`ready-to-merge.md`), and the retrospective metrics recipe
   (`retrospective.md`) with conductor vs worker usage per task and batch.
 - `install`: preflights every tier the selected agents use, then installs.
-  It renders `${AK_KIT}` (this checkout's absolute path) into the
-  conductor's prompt so the conductor can run `scripts/task_state.py` from
-  any target repo. `--remove --suffix NAME` and `--list-suffixes` hand off
-  to `scripts/uninstall.py` without preflighting or installing.
+  For `opencode-native` it resolves a non-`default` effort into the model's
+  `#<variant>` suffix and omits `reasoning_effort` for `default`; `claude-sdk`
+  keeps the plain model and `reasoning_effort`. The rendered description,
+  conductor roster and install log report the resolved model and applied
+  effort (or `default`). It renders `${AK_KIT}` (this checkout's absolute
+  path) into the conductor's prompt so the conductor can run
+  `scripts/task_state.py` from any target repo. `--remove --suffix NAME` and
+  `--list-suffixes` hand off to `scripts/uninstall.py` without preflighting
+  or installing. `scripts/install_test.py` tests preflight, suffixed and
+  `default` rendering and the roster with stubbed Omnigent, OpenCode and
+  Claude commands.
 - `scripts/uninstall.py`: removes a suffix's candidate agents, or lists
   installed suffixes and undeclared leftovers. `--remove --suffix NAME`
   matches only exact `<agent>-NAME` names for agents declared in `tiers.env`
@@ -206,6 +218,13 @@ Design and order of work: ianepreston/nixos#1491.
 - `.github/workflows/check.yml`: CI on `pull_request` and push to `main`:
   installs Nix and runs `nix develop -c scripts/check`, with read-only
   permissions and SHA-pinned actions.
+- `scripts/opencode_variants.py`: prints the variant ids OpenCode offers for
+  one `provider/model` by starting a private loopback `opencode serve` with
+  temporary data/state/cache directories and reading `/api/model`; it never
+  prints provider settings. `install` preflight uses it to check an
+  `opencode-native` effort against the model's variants separately from the
+  base model check. `scripts/opencode_variants_test.py` tests its catalog
+  lookup and CLI results.
 - `scripts/harness_ready.py`, `scripts/agent_ids.py`: read this host's
   `configured_harnesses` and the installed agents' ids from the server (run
   by `install` with the omnigent CLI's Python, through private helpers:
@@ -298,10 +317,16 @@ conductor model is unavailable or misbehaves; select it for an install with
 The preflight checks, for each tier in use, that:
 
 - the harness is `true` in the server's `configured_harnesses` for this host;
-- the effort is in Omnigent's vocabulary;
-- the model resolves: it must be listed by `opencode models` for opencode
-  harnesses, or pass a one-turn `claude -p --model` smoke run for Claude
-  harnesses.
+- the effort is in Omnigent's vocabulary, with `default` also allowed on
+  `opencode-native` (meaning no variant);
+- the base model resolves: it must be listed by `opencode models` for
+  opencode harnesses, or pass a one-turn `claude -p --model` smoke run for
+  Claude harnesses;
+- on `opencode-native`, a non-`default` effort is separately checked against
+  the variants OpenCode offers for that model. If the model has no matching
+  variant, the tier fails preflight; use an offered variant or `default`.
+  The installed model is then `<model>#<effort>`, while `claude-sdk` keeps
+  the plain model and `executor.reasoning_effort`.
 
 Any other harness fails closed. If any tier fails, `install` exits non-zero
 before any `omnigent agent add`, so installed agents are left as they were.
@@ -317,10 +342,14 @@ bumps its version. When the content is unchanged, it is a no-op.
 
 Workers are installed before the conductor. Agents added with `omnigent
 agent add` are not listed by `sys_agent_list`, so the conductor's prompt
-gets a roster table with each worker's agent id, tier, harness, model,
-effort and vendor, and it launches workers by id.
+gets a roster table with each worker's agent id, tier, harness, resolved
+model, applied effort (or `default`) and vendor, and it launches workers by
+id.
 
 Each installed agent's description records the agent-kit commit, the dirty
 flag, the role and the resolved tier; `state/installs.jsonl` adds the agent
-id and version. What a session actually ran on is read from the session
-itself, not from these (see `delegate`, step 7).
+id and version. For `opencode-native`, the resolved model carries the
+`#<effort>` variant suffix when an effort was applied; for `default` the
+model has no suffix and the effort field says `default`. What a session
+actually ran on is read from the session itself, not from these (see
+`delegate`, step 7).
