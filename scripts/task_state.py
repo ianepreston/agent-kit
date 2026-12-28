@@ -62,7 +62,11 @@ VERDICTS = {
     "review": ("APPROVE", "REQUEST_CHANGES", "BLOCKED"),
     "validate": ("DONE", "BLOCKED"),
 }
-REPORT_VERDICTS = {**VERDICTS, "explore": ("DONE", "BLOCKED")}
+REPORT_VERDICTS = {
+    **VERDICTS,
+    "explore": ("DONE", "BLOCKED"),
+    "spec": ("DONE", "BLOCKED"),
+}
 REPORT_PHASE_ROLES = {
     "implement": "implement",
     "review": "review",
@@ -493,6 +497,8 @@ def validate_report(report):
         raise StateError(f"report `head` must be a commit SHA or none, got {head!r}")
     if role == "review" and head == "none":
         raise StateError("a review report's `head` must be the reviewed commit SHA")
+    if role == "spec" and head == "none":
+        raise StateError("a spec report's `head` must be the researched commit SHA")
     if report["pr"] != "none" and any(ch.isspace() for ch in report["pr"]):
         raise StateError(f"report `pr` must be one URL or none, got {report['pr']!r}")
     if report["verdict"] not in REPORT_VERDICTS[role]:

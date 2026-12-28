@@ -77,6 +77,12 @@ and procedures reference it and must not restate or loosen it.
   pushing that branch, opening the PR, linking the issue from the PR and
   commenting on that issue. Never push to `main`. A worker holds only the
   authority its packet passes down from the user.
+- A request to scope or write up an issue authorizes the `scope` skill's
+  research and local drafts: reading, scout, specifier and critic workers, and
+  a detached worktree and files under the task's `.worktrees/<task>*`. It
+  authorizes no branch, commit, push, PR or comment, and no implementation.
+  Creating or editing an issue needs the user's approval of the exact text;
+  changed text needs approval again.
 - The conductor may merge the task's PR with `gh pr merge` once the factory
   ready-to-merge gate has passed for it, or when the user asks it to. Its
   `outward_gate` guardrail asks the user before every merge, and that

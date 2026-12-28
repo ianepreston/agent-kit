@@ -15,8 +15,9 @@ Design and order of work: ianepreston/nixos#1491.
   - `conductor`: dispatches to the workers, publishes and merges a PR the
     user approves; writes no code (`read_only_os`, `blast_radius` DENY of
     catastrophic commands, `outward_gate` CEL ASK on merges, releases, repo
-    deletion, infra changes and recursive-force `rm`, purpose guard,
-    `spawn_bounds`).
+    deletion, creating or editing an issue (`gh issue create|edit` and the
+    same through `gh api`), infra changes and recursive-force `rm`, purpose
+    guard, `spawn_bounds`).
   - `builder`: implements one packet, leaves edits uncommitted
     (`worktree_guard`, `blast_radius` DENY); for a `validate` packet it
     runs the repo's validate procedure on a reviewed snapshot instead,
@@ -25,11 +26,12 @@ Design and order of work: ianepreston/nixos#1491.
     shell heredoc, its only write outside the worktree.
   - `critic`: report-only reviewer (`read_only_os`, `blast_radius` DENY),
     installed as `critic` on the default `review` tier and as `critic-strong`
-    on `review-strong` for high-risk routes. Its prompt allows exactly one
-    write, the report file under `.worktrees/<task>.inputs/`, via shell quoted
-    heredoc; that one-path limit is enforced by the prompt, not by
-    `read_only_os` (which denies file-writing tools and does not cover shell
-    redirection).
+    on `review-strong` for high-risk routes. For a packet marked as a `spec`
+    review it judges an issue draft, identified by its sha256, instead of a
+    change. Its prompt allows exactly one write, the report file under
+    `.worktrees/<task>.inputs/`, via shell quoted heredoc; that one-path limit
+    is enforced by the prompt, not by `read_only_os` (which denies
+    file-writing tools and does not cover shell redirection).
   - `scout`: read-only explorer (`read_only_os`, `blast_radius` DENY). It
     does exactly the packet's question and reports every factual claim with
     a short verbatim excerpt and locator (`path:line` at the stated SHA, a
@@ -39,6 +41,10 @@ Design and order of work: ianepreston/nixos#1491.
     `.worktrees/<task>.inputs/`, via shell quoted heredoc; that one-path
     limit is enforced by the prompt, not by `read_only_os` (which denies
     file-writing tools and does not cover shell redirection).
+  - `specifier`: read-only author of one issue spec (`read_only_os`,
+    `blast_radius` DENY). It writes the spec into its report file, its only
+    write, enforced by its prompt as for `scout`. It stops with questions
+    instead of settling a material choice.
   - Only the conductor sets `spawn: true`. Without it Omnigent registers no
     `sys_session_create`/`send`, so workers have no tool to delegate with.
 - `tiers.env`: the only place a model id appears. A tier is
@@ -57,18 +63,25 @@ Design and order of work: ianepreston/nixos#1491.
   Claude-tier builder dispatch fails on the exhausted usage window.
   `critic-alt` is the critic on `review-alt` (Moonshot), for when the
   implementer shares the default critic's vendor; it is excluded for a
-  Kimi-built change.
+  Kimi-built change. `scout-strong` is the scout role on Claude Sonnet, for
+  comparing designs or tracing behaviour across modules; `scout` is the
+  default for lookups. `specifier` runs on the `spec` tier (Claude Opus), and
+  `critic-alt` reviews its drafts.
 - `skills/<name>/`: orchestration skills. `delegate` (one task, one worker),
   `issue-pipeline` (one GitHub issue end to end: intake, worktree, builder,
   checks, deterministic risk route and cross-vendor review, fix cycles,
   escalation to `builder-strong` or the quota fallback, validate, publish)
-  and `factory` (a bounded batch of issues looping over `issue-pipeline`,
+  `factory` (a bounded batch of issues looping over `issue-pipeline`,
   serial by default or with user-paired parallel issues, with one `build` and
-  one `validation` slot across the batch) are bundled into the conductor
+  one `validation` slot across the batch) and `scope` (an idea or rough issue
+  to a published issue: frozen request, scout research, user decisions,
+  specifier draft, cross-vendor review, publication of the exact text the user
+  approved) are bundled into the conductor
   through the symlinks `agents/conductor/skills/<name>`, so a candidate
   conductor carries its own copies.
 - `skills/delegate/references/manifest.md`: schema version 2 of a repo's
-  `.agents/factory.yaml`: phase procedures (including `publish`), the
+  `.agents/factory.yaml`: phase procedures (including `publish` and the
+  optional `scope`), the
   check command and timeout, the dev-environment prefix for commits,
   the validation host, a `grants` pointer into `AGENTS.md`, the optional
   `risk` routing rules for security and backup changes, and optional fields
@@ -194,6 +207,17 @@ Design and order of work: ianepreston/nixos#1491.
   warm-up, approved tree). It writes only worktrees/git objects and task
   state under `state/`, takes input on stdin and records hook outcomes with
   the shared-hooks recipe. `scripts/pipeline_test.py` tests it.
+- `scripts/spec_draft.py`: draft helper for the `scope` skill. `freeze` writes
+  the frozen request from stdin, `extract` copies the spec out of a
+  specifier's report into a file named by its sha256, `print` returns a draft
+  or its title or body, and `verify` compares the published issue with it.
+  `print` and `verify` refuse a draft that does not match the approved sha256.
+  `scripts/spec_draft_test.py` tests it.
+- `scripts/guardrails_test.py`: checks the shipped role configs: evaluates the
+  conductor's `outward_gate` expression with cel-python (the engine Omnigent
+  uses) on commands that must and must not ask, and checks the allowed
+  purposes, that only the conductor can spawn, the read-only roles' policies,
+  that every agent has a role and tier, and the skill symlinks.
 - `scripts/skill_frontmatter_test.py`: every `SKILL.md` frontmatter must parse
   as strict YAML with string `name` and `description` (pi rejects what
   Claude Code tolerates). `scripts/check` runs it under the dev shell.
@@ -201,17 +225,18 @@ Design and order of work: ianepreston/nixos#1491.
   `nix develop -c scripts/check`. It runs every `scripts/*_test.py`,
   `bash -n install`, `shellcheck install` and `shellcheck scripts/check`, and
   checks that `.agents/factory.yaml` is valid v2 with existing phase paths.
-- `flake.nix`, `flake.lock`: `devShells.default` with python3 and PyYAML,
-  shellcheck and git. It installs no git hooks and writes nothing into
-  `.git/`; `result` is git-ignored.
+- `flake.nix`, `flake.lock`: `devShells.default` with python3, PyYAML and
+  cel-python, shellcheck and git. It installs no git hooks and writes nothing
+  into `.git/`; `result` is git-ignored.
 - `.agents/factory.yaml`: this repo's v2 manifest: `AGENTS.md`,
   `grants: AGENTS.md#authorization`, phases mapped to `docs/procedures/*.md`,
   `check` = `scripts/check` (timeout 600), and dev environment prefix
   `nix develop -c` applied to checks. No `validation_host`: validation is
   local only.
-- `docs/procedures/{implement,review,validate,publish}.md`: this repo's phase
-  procedures. They stay outside `skills/` so they are not mistaken for kit
-  orchestration skills or bundled into the conductor.
+- `docs/procedures/{implement,review,validate,publish,scope}.md`: this repo's
+  phase procedures; `scope.md` is how its issues are written. They stay
+  outside `skills/` so they are not mistaken for kit orchestration skills or
+  bundled into the conductor.
 - `AGENTS.md`, `CLAUDE.md` (`@AGENTS.md`): rules for agents working on
   agent-kit, including conventions, the self-hosting hazard, PII and
   **Authorization**.
@@ -245,7 +270,10 @@ procedures, and recording state under agent-kit's `state/tasks/`); `factory`
 supervises a bounded batch of issues, serial by default or with user-paired
 parallel issues within the child cap, driving them through `issue-pipeline`
 with one `build` and one `validation` slot across the batch, and recording
-stopped statuses and resume conditions in `state/batches/`. Workers
+stopped statuses and resume conditions in `state/batches/`. `scope` turns an
+idea or rough issue into a reviewed issue and publishes the text the user
+approved, without starting its implementation; it keeps its request, reports
+and drafts in `<checkout>/.worktrees/<task>.inputs/` and no task state. Workers
 are child sessions that run in that directory, in worktrees under
 `<checkout>/.worktrees/<task>`. The target repo should git-ignore
 `.worktrees/`; when it does not, the directory shows as untracked in the base

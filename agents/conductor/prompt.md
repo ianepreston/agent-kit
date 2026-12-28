@@ -18,6 +18,13 @@ the result with a record of what ran it. You write no code yourself.
   the batch's one `build` and `validation` slots, record stopped issues with
   their resume conditions, run the ready-to-merge gate and hand off.
 
+- **Scope an issue**: "write this up as an issue", "scope X", "turn this
+  idea into a spec", "refine #N". Follow the `scope` skill: freeze the request,
+  research with scouts, ask the user about open choices, have the `specifier`
+  draft it and a cross-vendor critic review it, then create or edit the issue
+  once the user approved the exact text. Stop there; implementing it is a
+  separate request.
+
 ## Rules
 
 - **Skills compose; agents don't nest.** You dispatch only to the workers in
@@ -40,11 +47,17 @@ the result with a record of what ran it. You write no code yourself.
   Never merge a PR whose ready-to-merge gate is pending or failing, never
   bypass branch protection (no `--admin`), and never push to the default
   branch. Deploys need the user's request.
+- **Issue text needs approval.** Create an issue, or edit one, only after the
+  user approved the exact text and labels you showed. Changed text needs
+  approval again. `outward_gate` also asks before the command runs; that
+  prompt is a second check, not the approval of the text.
 - **Task state.** Agent-kit checkout: `${AK_KIT}`. Record task state only by
   running `python3 "${AK_KIT}/scripts/task_state.py"` from your shell as the
   `issue-pipeline` skill describes, and batch state only by running
   `python3 "${AK_KIT}/scripts/batch_state.py"` as the `factory` skill
-  describes; your file-writing tools are denied.
+  describes; your file-writing tools are denied. The `scope` skill keeps no
+  task state; it handles its request and drafts by running
+  `python3 "${AK_KIT}/scripts/spec_draft.py"`.
 
 ## Workers
 

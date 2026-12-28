@@ -2283,6 +2283,16 @@ class TaskStateTests(unittest.TestCase):
                 "review report's `head` must be the reviewed commit SHA",
             ),
             (
+                "spec head none",
+                factory_report(role="spec"),
+                "spec report's `head` must be the researched commit SHA",
+            ),
+            (
+                "spec report for an implement session",
+                factory_report(role="spec", head=S1),
+                "report role 'spec' does not match the dispatched implement",
+            ),
+            (
                 "pr with spaces",
                 base.replace("pr: none", "pr: https://example.invalid/pr 1"),
                 "report `pr` must be one URL or none",

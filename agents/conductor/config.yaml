@@ -2,8 +2,9 @@ spec_version: 1
 name: ${AK_NAME}
 description: >-
   agent-kit conductor: delegates one task, one issue end to end, or a batch of
-  issues (serial or user-paired parallel) to agent-kit workers and publishes
-  their results; writes no code. ${AK_RECORD}
+  issues (serial or user-paired parallel) to agent-kit workers, scopes ideas
+  into reviewed issue specs, and publishes the results; writes no code.
+  ${AK_RECORD}
 
 # Harness, model and effort come from tiers.env through `install`; nothing
 # here names a model. model and reasoning_effort sit on executor itself:
@@ -16,9 +17,9 @@ executor:
     harness: ${AK_HARNESS}
 
 # prompt.md carries the worker roster that `install` renders.
-# skills/delegate, skills/issue-pipeline and skills/factory are the kit's
-# skills, copied in by install, so a candidate conductor carries its own
-# versions of them.
+# skills/delegate, skills/issue-pipeline, skills/factory and skills/scope are
+# the kit's skills, copied in by install, so a candidate conductor carries its
+# own versions of them.
 prompt: prompt.md
 
 # Registers sys_session_create/send/close. Workers leave it off, so they
@@ -64,12 +65,20 @@ guardrails:
           risky_action: ASK
     # Asks the user per call before a PR merge (gh pr merge, or the REST
     # /pulls/<n>/merge endpoint and GraphQL merge mutations through gh api),
-    # gh release, gh repo delete, a kubectl/helm/terraform/databricks
+    # gh release, gh repo delete, gh issue create or edit (or the same through
+    # gh api), a kubectl/helm/terraform/databricks
     # apply|deploy|destroy|delete, or a recursive-force rm of any path. The
-    # approval prompt is the user's approval of that merge. Abstains on
-    # everything else. The tool names are omnigent's SHELL_TOOLS, so every
-    # harness's shell is covered. The regexes (RE2) search the whole command
-    # string, so a match inside a quoted argument also asks. Line continuations
+    # approval prompt is the user's approval of that merge; for an issue it
+    # is a second check after the user approved the exact text (scope skill).
+    # Abstains on everything else, gh issue comment included. gh api asks
+    # when the command names an issues endpoint (.../issues, .../issues/<n>,
+    # or its labels or assignees) and a gh api call in it has a method other
+    # than GET or HEAD, a field flag or --input, or when it names a GraphQL
+    # mutation of an issue's text, labels or assignees; a read of those
+    # endpoints with field flags asks too. The tool names are omnigent's
+    # SHELL_TOOLS, so every harness's shell is covered. The regexes (RE2)
+    # search the whole command string, so a match inside a quoted argument
+    # also asks. Line continuations
     # between words are recognised; this is a tripwire for ordinary commands,
     # not a parser, so a command split inside a word, run from a script file,
     # or through another interpreter is not caught.
@@ -88,6 +97,10 @@ guardrails:
             (
               event.data.arguments.command.matches("\\bgh(?:\\s|\\\\\\r?\\n)+(pr(?:\\s|\\\\\\r?\\n)+merge|release|repo(?:\\s|\\\\\\r?\\n)+delete)\\b") ||
               event.data.arguments.command.matches("\\bgh(?:\\s|\\\\\\r?\\n)+api\\b[\\s\\S]*(pulls/[0-9]+/merge\\b|\\b(mergePullRequest|enablePullRequestAutoMerge)\\b)") ||
+              event.data.arguments.command.matches("\\bgh(?:\\s|\\\\\\r?\\n)+(?:-\\S+(?:\\s|\\\\\\r?\\n)+(?:[^\\s-]\\S*(?:\\s|\\\\\\r?\\n)+)?)*issue(?:\\s|\\\\\\r?\\n)+(?:-\\S+(?:\\s|\\\\\\r?\\n)+(?:[^\\s-]\\S*(?:\\s|\\\\\\r?\\n)+)?)*(create|new|edit)\\b") ||
+              (event.data.arguments.command.matches("\\bgh(?:\\s|\\\\\\r?\\n)+api\\b[\\s\\S]*\\b(repos|repositories)/[^\\s;|&]+/issues(/[\"']?[^\\s\"'?#/;|&)]+[\"']?(/(labels|assignees)\\b[^\\s;|&)]*)?)?[\"']*([\\s?#;|&)\\\\]|$)") &&
+               event.data.arguments.command.matches("\\bgh(?:\\s|\\\\\\r?\\n)+api\\b(?:\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'[^']*'|\\\\\\r?[\\s\\S]|[^;&|\"'\\\\\\n])*(?:\\s|\\\\\\r?\\n)+((-[A-Za-z]*X|--method)[\\s=]*[\"']?[^GgHh\\s\"'=]|-[A-Za-z]*[fF]|--(raw-)?field\\b|--input\\b)")) ||
+              event.data.arguments.command.matches("\\bgh(?:\\s|\\\\\\r?\\n)+api\\b[\\s\\S]*\\b(createIssue|updateIssue|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|addAssigneesToAssignable|removeAssigneesFromAssignable|replaceActorsForAssignable)\\b") ||
               event.data.arguments.command.matches("\\b(kubectl|helm|terraform|databricks)\\b(?:\\\\\\r?\\n|[^\\n])*\\b(apply|deploy|destroy|delete)\\b") ||
               event.data.arguments.command.matches("\\brm\\b(?:\\\\\\r?\\n|[^;&|\\n])*(?:\\s|\\\\\\r?\\n)+-[A-Za-z]*([rR][A-Za-z]*f|f[A-Za-z]*[rR])") ||
               event.data.arguments.command.matches("\\brm\\b(?:\\\\\\r?\\n|[^;&|\\n])*(?:\\s|\\\\\\r?\\n)+(--recursive\\b|-[A-Za-z]*[rR])(?:\\\\\\r?\\n|[^;&|\\n])*(?:\\s|\\\\\\r?\\n)+(--force\\b|-[A-Za-z]*f)") ||
@@ -95,7 +108,7 @@ guardrails:
             )
             ? {"result": "ASK"}
             : null
-          reason: "Merge, release, repo delete, infra change or recursive-force rm needs your approval."
+          reason: "Merge, release, repo delete, issue create or edit, infra change or recursive-force rm needs your approval."
     # Every dispatch declares its purpose (delegate maps role -> purpose).
     purpose_guard:
       type: function
@@ -103,7 +116,7 @@ guardrails:
       function:
         path: omnigent.policies.builtins.orchestration.headless_subagent_purpose_guard
         arguments:
-          allowed_purposes: [implement, review, validate, explore, search]
+          allowed_purposes: [implement, review, validate, explore, search, spec]
     # At most two workers at a time, plus one continuation, per turn.
     spawn_bounds:
       type: function

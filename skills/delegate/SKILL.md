@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: >-
-  Hand one task to one agent-kit worker and bring back its report with a record of what it ran on: a review or second opinion of a PR, branch or diff (critic), a read-only question about a codebase (scout), or one bounded implementation (builder, escalating to builder-strong). Use when the conductor is asked for a second opinion, an independent review, an exploration, or one small change done by a worker; not for implementing a whole issue end to end or running a batch.
+  Hand one task to one agent-kit worker and bring back its report with a record of what it ran on: a review or second opinion of a PR, branch or diff (critic), a read-only question about a codebase (scout), or one bounded implementation (builder, escalating to builder-strong). Use when the conductor is asked for a second opinion, an independent review, an exploration, or one small change done by a worker; not for implementing a whole issue end to end (issue-pipeline), running a batch (factory) or writing up an issue (scope).
 ---
 
 # Delegate one task
@@ -22,8 +22,10 @@ in that repo's checkout.
 | task | role | purpose | default agent |
 |---|---|---|---|
 | review a change, second opinion | critic | `review` | `critic`, or `critic-alt` (below; excluded for a Kimi-built change) |
-| question about a codebase | scout | `explore` | `scout` |
+| question about a codebase | scout | `explore` | `scout`; `scout-strong` to compare designs or trace behaviour across modules |
 | bounded implementation | builder | `implement` | `builder`; `builder-strong` when a second fix cycle is needed; `builder-fallback` on Claude-quota fallback |
+| draft an issue spec (only from the [`scope`](../scope/SKILL.md) skill) | specifier | `spec` | `specifier` |
+| review an issue spec draft (only from `scope`) | critic | `review` | the row whose vendor differs from the specifier and the scouts, normally `critic-alt` |
 
 Use the roster's exact agent names and `agent_id`, with any suffix.
 
@@ -79,6 +81,9 @@ worker its path:
    `validate-change`) under `skills/`, `.agents/skills/` or
    `.claude/skills/`. Say in the record that no manifest was used.
 3. None: ask the user. A scout needs no procedure.
+
+A specifier and the critic of its draft follow `phases.scope` instead, as the
+[`scope`](../scope/SKILL.md) skill resolves it.
 
 Record the procedure path and the repo commit it was read at.
 
@@ -152,6 +157,10 @@ from exactly what the worker saw.
   checked as empty, missing or unreadable and what was checked, and
   `## Limits` say where the scout stopped short
   ([explore report](references/report.md#explore-report)).
+- **Spec and spec review**: what the `scope` skill lists for
+  [the specifier](../scope/SKILL.md#4-draft) and
+  [the critic](../scope/SKILL.md#5-review). They replace the **Review** list
+  above for that critic: there is no diff, PR or acceptance bar.
 
 ## 5. Dispatch
 
@@ -396,7 +405,8 @@ come before it, never in its place). Then:
   report is collected and the session is no longer running, when the worker
   used a worktree (an explore on the base checkout has none). A refusal
   means something wrote to the worktree: keep it and report its
-  `git status --short`.
+  `git status --short`. Under `scope`, one worktree serves every worker and
+  is removed when that task ends.
 - **Implement**: leave the worktree and say where it is. Publish (commit,
   push, PR) only when the user asks, following the repo's rules.
 - Post nothing to GitHub unless the user asks.

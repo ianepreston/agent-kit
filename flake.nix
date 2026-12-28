@@ -13,7 +13,7 @@
           # Development tools for scripts/check. No shellHook: entering the
           # shell must not install git hooks or write into .git/.
           packages = [
-            (pkgs.python3.withPackages (ps: [ ps.pyyaml ]))
+            (pkgs.python3.withPackages (ps: [ ps.pyyaml ps.cel-python ]))
             pkgs.shellcheck
             pkgs.git
             pkgs.coreutils
