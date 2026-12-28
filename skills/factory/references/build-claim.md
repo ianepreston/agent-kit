@@ -190,9 +190,23 @@ and do not treat the slot as having serialized it.
   configured prefix plus timeout), with its output in a log and its real exit
   status read; never pipe it into `head` or `tail`, which masks the status.
   Report a timeout (exit 124) as a failed run.
-- The runner neither backgrounds a covered command nor ends its turn while it
-  runs. A worker may not hand off a covered command still running: anything
-  left running belongs in `still-running` with where its result appears.
+- The runner neither chooses to background a covered command nor ends its
+  turn while it runs, and it sets the shell tool timeout explicitly rather
+  than relying on the 120-second default. On opencode-native, run it in
+  `shell` with `timeout: 600000` ms; if a command that reaches that cap is
+  moved to the background, the worker keeps the turn open: it does not start
+  a second copy, finds the command's PID, and blocks on it in bounded waits
+  repeated until it exits (for example `timeout 590 tail --pid=<pid> -f
+  /dev/null`, each wait with `timeout: 600000` ms), then takes the real exit
+  status from the completion notice. On claude-sdk, `sys_os_shell` takes
+  `timeout` in seconds and kills the command on expiry, so its timeout must
+  be larger than the command's own `timeout` wrapper (for example `timeout:
+  2760` for `timeout 2700`); the call blocks until exit and returns the real
+  status, with no wait loop needed (a wait call, if used, uses `timeout: 600`
+  seconds, above 590). The wait is a separate command, not a covered command,
+  so it needs no grant and leaves the granted `run` string unchanged. A
+  worker may not hand off a covered command still running: anything left
+  running belongs in `still-running` with where its result appears.
 - While a covered command runs, status updates name the command, elapsed time
   against the expected duration and the log path. Past the expected duration,
   say so and read the latest log lines before calling it hung.

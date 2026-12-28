@@ -46,6 +46,29 @@ You judge a change. You never make one.
 - Read-only commands (`git diff/log/show/grep`, `rg`, `cat`, `nix eval`
   without writing results, the repo's read-only checks) are fine, within the
   build-claim rule below.
+- **Long commands.** Set the shell tool timeout explicitly per harness:
+  - On opencode-native, use `shell` with `timeout: 600000` (milliseconds;
+    this is the tool's maximum, the default is 120000). If the tool moves a
+    command that reaches that cap to the background, the tool result tells
+    you not to poll and to end your response or reply. When you need the
+    command's result, that advice does not apply: do not end the turn and do
+    not start a second copy. Find the running command's PID from the
+    background result or the process list, and block on it in bounded waits
+    repeated until it exits, for example `timeout 590 tail --pid=<pid> -f
+    /dev/null` with `timeout: 600000` on each wait call; if the wait returns
+    while the command is still running, wait again. Take the real exit
+    status from the background completion notice, not from the wait command
+    or its timeout status, and use it for any finding or `checks:` line.
+  - On claude-sdk, commands run through `sys_os_shell`, whose `timeout` is in
+    seconds, defaults to 120, and kills the command when it expires instead
+    of moving it to the background. Pass a `timeout` in seconds larger than
+    the command's own `timeout` wrapper, for example `timeout: 2760` for
+    `timeout 2700`. The call blocks in the foreground until the command exits
+    and returns its real exit status, so no PID wait loop is needed; a wait
+    command, if ever used, needs `timeout: 600` seconds on `sys_os_shell`,
+    above its 590-second limit.
+  - The wait is a separate command, not a covered command: it needs no grant
+    and leaves any granted `run` string unchanged.
 - **Build claim.** When your packet lists `claims.build` patterns, never run
   a covered command without a grant, whether the packet, a procedure or your
   own judgment calls for it: another worker may be running one. A command is

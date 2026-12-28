@@ -23,7 +23,13 @@ not by the policy.
 A worker turn's final message is the short form below, not the report body.
 A missing report file, or one without a complete `FACTORY-REPORT` block, is a
 missing report: the conductor sends one continuation per
-[delegate step 6](../SKILL.md#6-collect-the-report).
+[delegate step 6](../SKILL.md#6-collect-the-report). A turn that ended with
+the worker's own check still running is not treated as a missing report: the
+conductor waits for that check per that step, then waits for the worker's
+resumed turn and, if none comes, sends one bounded resume message to the same
+child that is not the one report continuation. The missing-report
+continuation applies only after that turn ends without a valid report, so the
+early end does not spend it.
 
 ## Explore report
 
