@@ -1,0 +1,49 @@
+# Canonical worker tool_groups and guardrail policies.
+#
+# Every worker role (each agents/<role>/config.yaml without `spawn: true`)
+# contains these tool_groups and the policies listed for it below;
+# `scripts/render_roles.py --check` fails when a committed role is missing or
+# differs from one of them. A role may add its own tool_groups or policies;
+# the canonical entries must remain present and unchanged.
+
+tool_groups:
+  browser: false
+  scheduled_tasks: false
+  comments: false
+  policies: false
+  projects: false
+  user_inbox: false
+  memory: false
+  spaces: false
+
+# One definition per worker policy. Roles list the policies they receive under
+# `roles`; the shared blast_radius applies to every worker.
+policies:
+  blast_radius:
+    type: function
+    on: [tool_call]
+    function:
+      path: omnigent.policies.builtins.orchestration.blast_radius
+      arguments:
+        gate_pushes: true
+        risky_action: DENY
+  read_only_os:
+    type: function
+    on: [tool_call]
+    function:
+      path: omnigent.policies.builtins.orchestration.read_only_os
+  worktree_guard:
+    type: function
+    on: [tool_call]
+    function:
+      path: omnigent.policies.builtins.orchestration.worktree_guard
+
+roles:
+  builder:
+    policies: [blast_radius, worktree_guard]
+  critic:
+    policies: [blast_radius, read_only_os]
+  scout:
+    policies: [blast_radius, read_only_os]
+  specifier:
+    policies: [blast_radius, read_only_os]
