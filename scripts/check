@@ -30,6 +30,8 @@ for test_file in "${tests[@]}"; do
   run "$test_file" python3 "$test_file"
 done
 
+run "worker guardrails (render_roles.py --check)" python3 scripts/render_roles.py --check
+
 run "bash -n install" bash -n install
 
 # install has four pre-existing info-level shellcheck findings: SC2016 for

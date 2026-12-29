@@ -55,6 +55,13 @@ Design and order of work: ianepreston/nixos#1491.
     instead of settling a material choice.
   - Only the conductor sets `spawn: true`. Without it Omnigent registers no
     `sys_session_create`/`send`, so workers have no tool to delegate with.
+- `agents/_shared/worker-guardrails.yaml`: canonical worker `tool_groups` and
+  guardrail policy definitions, plus the policies each worker role receives
+  (shared `blast_radius`, `read_only_os` for report-only roles and
+  `worktree_guard` for `builder`). Each worker role config contains those
+  entries; a role may add its own entries, and `scripts/render_roles.py
+  --check` fails when a committed worker config is missing or differs from
+  one.
 - `tiers.env`: the only place a model id appears. A tier is
   `<TIER>_HARNESS`, `<TIER>_MODEL`, `<TIER>_EFFORT`, `<TIER>_VENDOR`. An
   agent is a role on a tier: `AGENT_<name>=<role>:<tier>`. For `claude-sdk`,
@@ -231,13 +238,19 @@ Design and order of work: ianepreston/nixos#1491.
   uses) on commands that must and must not ask, and checks the allowed
   purposes, that only the conductor can spawn, the read-only roles' policies,
   that every agent has a role and tier, and the skill symlinks.
+- `scripts/render_roles.py`: checks every worker role config against
+  `agents/_shared/worker-guardrails.yaml`. `--check` fails with one line per
+  missing or changed `tool_groups` or policy entry (extra role entries are
+  allowed), and fails when the canonical `roles` list and the shipped worker
+  roles differ. `scripts/render_roles_test.py` tests its CLI.
 - `scripts/skill_frontmatter_test.py`: every `SKILL.md` frontmatter must parse
   as strict YAML with string `name` and `description` (pi rejects what
   Claude Code tolerates). `scripts/check` runs it under the dev shell.
 - `scripts/check`: the single check entry point, run as
   `nix develop -c scripts/check`. It runs every `scripts/*_test.py`,
-  `bash -n install`, `shellcheck install` and `shellcheck scripts/check`, and
-  checks that `.agents/factory.yaml` is valid v2 with existing phase paths.
+  `scripts/render_roles.py --check`, `bash -n install`, `shellcheck install`
+  and `shellcheck scripts/check`, and checks that `.agents/factory.yaml` is
+  valid v2 with existing phase paths.
 - `flake.nix`, `flake.lock`: `devShells.default` with python3, PyYAML and
   cel-python, shellcheck and git. It installs no git hooks and writes nothing
   into `.git/`; `result` is git-ignored.
